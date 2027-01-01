@@ -67,3 +67,9 @@
 - Rounded public repairer coordinates (`~1.1 km`) in `GET /api/repairers` and enforced `valid_until` checks in backend estimate creation & job acceptance fallback.
 - Updated frontend (`api.js`, `CreateItem.jsx`, `Profile.jsx`, `RepairerProfile.jsx`, `Dashboard.jsx`, `MyItems.jsx`, `Register.jsx`) for private signed URLs and trigger-provisioned registration profiles.
 - Added `server/src/tests/security.test.js` — **25/25 backend tests passing**, **8/8 frontend tests passing**, **0 ESLint errors**, **Vite build succeeded (819ms)**.
+
+### M8.1 — Legacy Live RLS Policy Cleanup in Migration 001 (Completed)
+- Added all 11 exported live-database `DROP POLICY IF EXISTS` statements from the user's preflight check directly inside the transactional `BEGIN; ... COMMIT;` block of `supabase/migrations/001_repairloop_schema.sql` before creating replacement policies (9 on `public.estimates`, `public.items`, `public.profiles`, `public.repair_requests`, and 2 on `storage.objects`).
+- Verified every legitimate permission from the 11 legacy policies is covered by the hardened replacement policies without dropping tables, deleting data, removing images, or modifying unrelated storage policies.
+- Added static regression test in `server/src/tests/security.test.js` confirming all 11 legacy policy drops execute inside the transaction prior to their replacement `CREATE POLICY` statements.
+- Migration was **not** executed automatically; ready for manual run in Supabase SQL Editor.

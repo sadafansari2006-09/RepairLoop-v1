@@ -142,6 +142,38 @@ describe("Migration 001 Static Security Audit", () => {
     assert.match(sql, /CREATE POLICY "repair_images_authorized_read"/);
   });
 
+  it("drops all 11 legacy live-database policies before recreating hardened policies", () => {
+    const legacyPolicies = [
+      ["Owners can view estimates for their requests", "public.estimates"],
+      ["Repairers can create estimates", "public.estimates"],
+      ["Repairers can view items for open requests", "public.items"],
+      ["Users can view their own items", "public.items"],
+      ["Users can create their own profile", "public.profiles"],
+      ["Users can view their own profile", "public.profiles"],
+      ["Owners can view their own repair requests", "public.repair_requests"],
+      ["Repairers can view open repair requests", "public.repair_requests"],
+      ["Users can view their own repair requests", "public.repair_requests"],
+      ["Anyone can view repair images", "storage.objects"],
+      ["Authenticated users can upload repair images", "storage.objects"],
+    ];
+
+    for (const [policy, table] of legacyPolicies) {
+      const escaped = policy.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const re = new RegExp(`DROP POLICY IF EXISTS\\s+"${escaped}"\\s+ON\\s+${table.replace(".", "\\.")};`);
+      assert.match(sql, re, `Missing DROP POLICY IF EXISTS for "${policy}" ON ${table}`);
+    }
+
+    // Confirm drops appear inside BEGIN ... COMMIT and before replacement CREATE POLICY statements
+    const beginIdx = sql.indexOf("BEGIN;");
+    const commitIdx = sql.lastIndexOf("COMMIT;");
+    const firstDropIdx = sql.indexOf('DROP POLICY IF EXISTS "Owners can view estimates for their requests"');
+    const firstCreateIdx = sql.indexOf('CREATE POLICY "profiles_select_self"');
+    assert.ok(beginIdx >= 0 && firstDropIdx > beginIdx && firstDropIdx < firstCreateIdx);
+    const storageDropIdx = sql.indexOf('DROP POLICY IF EXISTS "Anyone can view repair images"');
+    const storageCreateIdx = sql.indexOf('CREATE POLICY "repair_images_authorized_read"');
+    assert.ok(storageDropIdx > beginIdx && storageDropIdx < storageCreateIdx && storageCreateIdx < commitIdx);
+  });
+
   it("eliminates recursive RLS on conversation_participants and circular repair_requests/estimates", () => {
     const convPolicy = sql.match(/CREATE POLICY "conv_participants_select_self_or_peer"[\s\S]*?;/)[0];
     assert.equal(/FROM public\.conversation_participants/.test(convPolicy), false);

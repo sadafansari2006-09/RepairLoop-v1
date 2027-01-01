@@ -1058,6 +1058,17 @@ ALTER TABLE public.notifications ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.payments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.reviews ENABLE ROW LEVEL SECURITY;
 
+-- Drop legacy live-database policies identified during preflight audit
+DROP POLICY IF EXISTS "Owners can view estimates for their requests" ON public.estimates;
+DROP POLICY IF EXISTS "Repairers can create estimates" ON public.estimates;
+DROP POLICY IF EXISTS "Repairers can view items for open requests" ON public.items;
+DROP POLICY IF EXISTS "Users can view their own items" ON public.items;
+DROP POLICY IF EXISTS "Users can create their own profile" ON public.profiles;
+DROP POLICY IF EXISTS "Users can view their own profile" ON public.profiles;
+DROP POLICY IF EXISTS "Owners can view their own repair requests" ON public.repair_requests;
+DROP POLICY IF EXISTS "Repairers can view open repair requests" ON public.repair_requests;
+DROP POLICY IF EXISTS "Users can view their own repair requests" ON public.repair_requests;
+
 -- Drop every previously created policy from earlier versions of this migration
 DROP POLICY IF EXISTS "profiles_select_self_or_repairer" ON public.profiles;
 DROP POLICY IF EXISTS "profiles_select_self" ON public.profiles;
@@ -1342,6 +1353,10 @@ ON CONFLICT (id) DO UPDATE
   SET public = FALSE,
       file_size_limit = 5242880,
       allowed_mime_types = ARRAY['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+
+-- Drop legacy permissive storage policies identified during preflight audit
+DROP POLICY IF EXISTS "Anyone can view repair images" ON storage.objects;
+DROP POLICY IF EXISTS "Authenticated users can upload repair images" ON storage.objects;
 
 DROP POLICY IF EXISTS "repair_images_public_read" ON storage.objects;
 DROP POLICY IF EXISTS "repair_images_authorized_read" ON storage.objects;
