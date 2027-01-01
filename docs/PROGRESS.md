@@ -80,3 +80,10 @@
 - Restricted `repairer_profiles` direct `SELECT` to `auth.uid() = id` and added `public.public_repairer_profiles` view (`security_barrier = true`) with rounded `approx_latitude`/`approx_longitude`. Removed `latitude`/`longitude` from direct `authenticated` `SELECT` grant on `repair_requests` and `customer_id` from `anon` `SELECT` grant on `reviews`.
 - Added `FOR SHARE` locking on `repair_requests` inside `validate_estimate_integrity()` (`INSERT`/`UPDATE`) to serialize cleanly with `accept_estimate()` / cancellation `FOR UPDATE` locks, and made `POST /api/repair-requests/:id/cancel` update conditionally on cancellable statuses (`409` on conflict).
 - Verified with static/mocked regression tests: **30/30 backend tests passed**, **8/8 frontend tests passed**. Local PostgreSQL (`psql`/Docker) is unavailable here, so live SQL execution remains blocked until applied manually in Supabase SQL Editor.
+
+### M9 — Fix Registration Trigger `member_since` Type Mismatch (Completed — awaiting manual SQL apply)
+- Confirmed via live Supabase PostgREST OpenAPI metadata & user's PostgreSQL logs (`SQLSTATE: 42804`): `public.profiles.member_since` is `integer` (`int32`), while `public.handle_new_user()` cast `EXTRACT(YEAR FROM pg_catalog.now())::text`.
+- Verified all remaining inserted columns in `profiles` (`id`, `name`, `email`, `role`, `rating`, `member_since`) and `repairer_profiles` (`id`, `business_name`, `avg_rating`, `review_count`, `completed_jobs_count`) match live schema types, defaults, and constraints.
+- Created incremental transactional migration `supabase/migrations/002_fix_registration_trigger.sql` using `EXTRACT(YEAR FROM CURRENT_DATE)::integer` and safe `'User'` name fallback if email is empty, preserving `SECURITY DEFINER`, `SET search_path = ''`, and `REVOKE ALL ... FROM PUBLIC, anon, authenticated`.
+- Applied the same fix to `supabase/migrations/001_repairloop_schema.sql` for future fresh installations.
+- Added regression test in `server/src/tests/security.test.js` covering both `001` and `002` migrations.

@@ -773,11 +773,12 @@ BEGIN
   END;
   v_name := COALESCE(
     NULLIF(pg_catalog.btrim(NEW.raw_user_meta_data->>'name'), ''),
-    pg_catalog.split_part(NEW.email, '@', 1)
+    NULLIF(pg_catalog.split_part(COALESCE(NEW.email, ''), '@', 1), ''),
+    'User'
   );
 
   INSERT INTO public.profiles (id, name, email, role, rating, member_since)
-  VALUES (NEW.id, v_name, NEW.email, v_role, 0, EXTRACT(YEAR FROM pg_catalog.now())::text)
+  VALUES (NEW.id, v_name, NEW.email, v_role, 0, EXTRACT(YEAR FROM CURRENT_DATE)::integer)
   ON CONFLICT (id) DO NOTHING;
 
   IF v_role = 'repairer' THEN

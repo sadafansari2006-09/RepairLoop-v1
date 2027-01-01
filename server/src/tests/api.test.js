@@ -287,27 +287,41 @@ describe("API Security & Endpoints", () => {
   });
 
   it("returns 503 CONFIG_MISSING honestly when AI or Razorpay keys are absent", async () => {
-    const mockSb = makeMockSupabase({
-      user: { id: "owner-1", email: "owner@example.com" },
-      tables: {
-        profiles: [{ id: "owner-1", name: "Owner", email: "owner@example.com", role: "owner" }],
-      },
-    });
-    const app = createApp({ getSupabase: () => mockSb });
+    const { env } = require("../config/env");
+    const saved = {
+      aiApiKey: env.aiApiKey,
+      razorpayKeyId: env.razorpayKeyId,
+      razorpayKeySecret: env.razorpayKeySecret,
+    };
+    env.aiApiKey = "";
+    env.razorpayKeyId = "";
+    env.razorpayKeySecret = "";
 
-    const aiRes = await request(app)
-      .post("/api/ai/diagnose")
-      .set("Authorization", "Bearer valid-token")
-      .send({ description: "My laptop screen flickers when opened halfway." });
-    assert.equal(aiRes.status, 503);
-    assert.equal(aiRes.body.code, "CONFIG_MISSING");
+    try {
+      const mockSb = makeMockSupabase({
+        user: { id: "owner-1", email: "owner@example.com" },
+        tables: {
+          profiles: [{ id: "owner-1", name: "Owner", email: "owner@example.com", role: "owner" }],
+        },
+      });
+      const app = createApp({ getSupabase: () => mockSb });
 
-    const payRes = await request(app)
-      .post("/api/payments/orders")
-      .set("Authorization", "Bearer valid-token")
-      .send({ jobId: "77777777-7777-4777-8777-777777777777" });
-    assert.equal(payRes.status, 503);
-    assert.equal(payRes.body.code, "CONFIG_MISSING");
+      const aiRes = await request(app)
+        .post("/api/ai/diagnose")
+        .set("Authorization", "Bearer valid-token")
+        .send({ description: "My laptop screen flickers when opened halfway." });
+      assert.equal(aiRes.status, 503);
+      assert.equal(aiRes.body.code, "CONFIG_MISSING");
+
+      const payRes = await request(app)
+        .post("/api/payments/orders")
+        .set("Authorization", "Bearer valid-token")
+        .send({ jobId: "77777777-7777-4777-8777-777777777777" });
+      assert.equal(payRes.status, 503);
+      assert.equal(payRes.body.code, "CONFIG_MISSING");
+    } finally {
+      Object.assign(env, saved);
+    }
   });
 
   it("returns 404 JSON for unknown API routes", async () => {

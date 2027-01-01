@@ -268,6 +268,30 @@ describe("Migration 001 Static Security Audit", () => {
     assert.match(preflightSql, /FROM information_schema\.column_privileges/);
   });
 
+  it("casts member_since to integer in handle_new_user() in both 001 and incremental 002 migrations", () => {
+    const mig002Path = path.resolve(__dirname, "../../../supabase/migrations/002_fix_registration_trigger.sql");
+    const mig002 = fs.readFileSync(mig002Path, "utf8");
+
+    for (const [label, content] of [["001", sql], ["002", mig002]]) {
+      const fn = content.match(/CREATE OR REPLACE FUNCTION public\.handle_new_user\(\)[\s\S]*?\$\$;/)[0];
+      assert.equal(/EXTRACT\s*\(\s*YEAR[\s\S]*?\)::text/i.test(fn), false, `${label}: member_since must NOT be cast to ::text`);
+      assert.match(fn, /EXTRACT\(YEAR FROM CURRENT_DATE\)::integer/i, `${label}: member_since must be cast to ::integer`);
+      // Preserves both customer ('owner') and repairer provisioning
+      assert.match(fn, /WHEN COALESCE\(NEW\.raw_user_meta_data->>'role', 'owner'\) = 'repairer' THEN 'repairer'/);
+      assert.match(fn, /ELSE 'owner'/);
+      assert.match(fn, /INSERT INTO public\.repairer_profiles \(id, business_name, avg_rating, review_count, completed_jobs_count\)/);
+      // Preserves security hardening
+      assert.match(fn, /SECURITY DEFINER/i);
+      assert.match(fn, /SET search_path = ''/i);
+      assert.match(content, /REVOKE ALL ON FUNCTION public\.handle_new_user\(\) FROM PUBLIC, anon, authenticated;/);
+    }
+
+    assert.match(mig002, /^BEGIN;/m);
+    assert.match(mig002, /^COMMIT;\s*$/m);
+    const mig002SqlOnly = mig002.replace(/--.*$/gm, "");
+    assert.equal(/DROP TABLE|DELETE FROM|DISABLE ROW LEVEL SECURITY/i.test(mig002SqlOnly), false);
+  });
+
   it("eliminates recursive RLS on conversation_participants and circular repair_requests/estimates", () => {
     const convPolicy = sql.match(/CREATE POLICY "conv_participants_select_self_or_peer"[\s\S]*?;/)[0];
     assert.equal(/FROM public\.conversation_participants/.test(convPolicy), false);
