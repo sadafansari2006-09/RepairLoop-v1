@@ -1,0 +1,60 @@
+# RepairLoop — Development Progress
+
+**Last Updated:** 2027-01-01  
+**Active Branch:** `feat/full-stack-completion` (branched from `main` at `a86ef2f`)  
+**Existing uncommitted edits preserved:** `README.md` (kept untouched per non-destructive rule)
+
+## Milestone Log
+
+### M1 — Mandatory Initial Codebase Audit (Completed)
+- Audited entire repository, dependencies, routes, components, Supabase schema metadata, security gaps, build, and lint baseline.
+- Created `docs/PROJECT_AUDIT.md`, `docs/IMPLEMENTATION_PLAN.md`, `docs/PROGRESS.md`.
+
+### M2 — Database Migration & ER Documentation (Completed — awaiting manual SQL apply)
+- Created non-destructive, idempotent migration `supabase/migrations/001_repairloop_schema.sql` extending the 5 existing UUID tables (`profiles`, `items`, `repair_requests`, `estimates`, `repair_jobs`) and adding `repairer_profiles`, `item_images`, `repair_status_history`, `conversations`, `conversation_participants`, `messages`, `notifications`, `payments`, `reviews`, atomic RPC `accept_estimate`, rating recalculation trigger, auth profile trigger, strict RLS policies, Storage policies (5 MB limit, JPG/PNG/WebP/GIF), and Realtime publication.
+- Created safe demo reference script `supabase/seed.sql`.
+- Created `docs/DATABASE.md` with Mermaid ER diagram and migration instructions.
+
+### M3 — Phase 1 Verification, Security & Layout Fixes (Completed)
+- Replaced legacy mock/localStorage `AppContext.jsx` with real Supabase Auth session listener & DB profile role resolution + global Toast system (`src/context/useApp.js`).
+- Added `ProtectedRoute.jsx` enforcing authentication & role checks across all customer/repairer routes.
+- Added `ForgotPassword.jsx`, `ResetPassword.jsx`, `Privacy.jsx`, `Terms.jsx`, `NotFound.jsx`.
+- Added mobile responsive navbar menu & sidebar drawer, `ConfirmModal.jsx`, `Skeleton.jsx`, `NotificationBell.jsx`.
+- Centralized API calls (`src/lib/api.js`) with `VITE_API_BASE_URL`, 5 MB MIME validation, and Supabase helper (`src/lib/supabase.js`).
+- Created `.env.example` and `server/.env.example`.
+- Fixed all ESLint errors (9 → 0 errors, 0 warnings).
+
+### M4 — Modular Express Backend (Completed & Tested)
+- Refactored monolithic `server/server.js` into modular `server/src/` (`config/`, `middleware/`, `validators/`, `utils/`, `services/`, `routes/`, `tests/`, `app.js`, `index.js`) while keeping `server/server.js` as a thin backward-compatible entrypoint.
+- Added Helmet security headers, explicit CORS origin allowlist, `express-rate-limit` (global + AI limiter), Zod request validation, structured JSON logging, centralized error handler, and safe `/api/test-supabase` (no PII leaked).
+- Implemented full REST API groups: profiles/repairers (with Haversine distance), items (CRUD + active-job delete guard + multi-photo metadata), repair requests (create/update/cancel/available), quotations/estimates (repairer-only, duplicate prevention, self-quote block), jobs (atomic RPC acceptance + guarded fallback + strict state machine + status history), conversations/messages, notifications, Razorpay TEST-MODE payments (refuses live keys, trusted DB amount, idempotency, HMAC-SHA256 `timingSafeEqual`), reviews, real-DB sustainability analytics, and optional AI assistant (`503 CONFIG_MISSING` when unset).
+- Added 14 backend unit & Supertest API tests in `server/src/tests/api.test.js` — **14/14 passing** (also caught and fixed `haversineKm(null, ...)` coercion bug).
+
+### M5 — Phase 2 Core Marketplace Frontend (Completed)
+- Upgraded `Dashboard.jsx` & `RepairerDashboard.jsx` with live DB metrics, pending quotations, ongoing repair alerts, and empty/skeleton states.
+- Upgraded `MyItems.jsx`, `CreateItem.jsx` (multi-photo upload with preview/remove/progress, brand/damage/value/weight, optional immediate request), `EditItem.jsx`, `ItemDetails.jsx` (gallery, edit, delete confirmation modal).
+- Upgraded `RepairRequests.jsx`, `RepairRequestDetails.jsx` (quotation comparison, repairer links, parts/labor breakdown, atomic accept/reject modals, cancel request, visual timeline, confirm completion, open chat, Razorpay test checkout trigger, post-completion review form).
+- Upgraded `AvailableRequests.jsx`, `MyQuotations.jsx`, `MyJobs.jsx`, `JobDetails.jsx`, `Profile.jsx`, and `RepairerProfile.jsx` (editable workshop details, coordinates, radius, categories, photo upload, no fake verified badges).
+
+### M6 — Phase 3 Advanced Features (Completed)
+- `DiscoverRepairers.jsx` & `PublicRepairerProfile.jsx`: Leaflet + OpenStreetMap map & list view, geolocation + manual coordinate fallback, Haversine distance filter, real reviews.
+- `Messages.jsx`: Supabase Realtime two-pane chat with unread badges & read status.
+- `Notifications.jsx` & `NotificationBell.jsx`: Real-time bell dropdown + persistent notification page.
+- `Payments.jsx`: Razorpay TEST-MODE history & honest configuration banner.
+- `Sustainability.jsx`: Recharts line, bar & pie charts from real completed repair records with date range filter & transparent methodology disclosure.
+- `RepairerReviews.jsx`: Repairer ratings & reviews page.
+- `AiAssistant.jsx`: Optional backend-proxied preliminary triage with clear non-diagnosis disclaimer & graceful missing-key state.
+
+### M7 — Phase 4 Production Readiness (Completed)
+- Route-based `React.lazy` code splitting in `src/App.jsx` (`vite build` succeeded in 836ms).
+- Created `server/Dockerfile`, `server/.dockerignore`, `docker-compose.yml`, `.github/workflows/ci.yml`, `vercel.json`.
+- Created frontend Vitest suite `src/test/components.test.jsx` (`happy-dom` environment) — **8/8 passing** (also caught missing `<Routes>` wrapper in `ProtectedRoute` redirect test).
+- Created documentation: `docs/ARCHITECTURE.md`, `docs/DATABASE.md`, `docs/API.md`, `docs/DEPLOYMENT.md`, `docs/SECURITY.md`, `docs/TESTING.md`.
+- Replaced illustrative testimonial-style quotes in `src/pages/Home.jsx` with honest use-case examples and added a "Join as a repairer" CTA.
+
+## External Configuration Blockers (Marked BLOCKED until configured by owner)
+1. **BLOCKED — Supabase SQL Migration:** Apply `supabase/migrations/001_repairloop_schema.sql` (and optionally `supabase/seed.sql`) via Supabase Dashboard → SQL Editor to activate the new tables, atomic `accept_estimate` RPC, RLS policies, and Realtime channels.
+2. **BLOCKED — Razorpay Test-Mode Checkout:** Add `RAZORPAY_KEY_ID` (`rzp_test_*`) and `RAZORPAY_KEY_SECRET` to `server/.env` (and `VITE_RAZORPAY_KEY_ID` to frontend `.env`).
+3. **BLOCKED — Optional AI Repair Assistant:** Add `AI_API_KEY` to `server/.env` to enable `/api/ai/diagnose`.
+4. **BLOCKED — Local Docker Build Verification:** Docker is not installed on this Windows host; Dockerfile is validated via syntax/best practices and wired into GitHub Actions CI.
+5. **BLOCKED — Live E2E Database Verification:** Full multi-account live workflow requires migration `001_repairloop_schema.sql` to be applied to Supabase first.

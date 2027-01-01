@@ -1,374 +1,515 @@
-import { useEffect, useState } from "react";
-import { useParams, Link } from "react-router-dom";
+import { useCallback, useEffect, useState } from "react";
+import { useParams, Link, useNavigate } from "react-router-dom";
 import StatusBadge from "../components/StatusBadge";
 import Button from "../components/Button";
 import Photo from "../components/Photo";
-import { supabase } from "../lib/supabase";
+import ConfirmModal from "../components/ConfirmModal";
+import { apiRequest, formatCurrency, formatDate, formatDateTime } from "../lib/api";
+import { useApp } from "../context/useApp";
+
+const TIMELINE_STEPS = [
+  { key: "open", label: "Request published" },
+  { key: "quoted", label: "Quotations received" },
+  { key: "assigned", label: "Repairer assigned" },
+  { key: "in_progress", label: "Repair in progress" },
+  { key: "ready_for_delivery", label: "Ready for pickup / delivery" },
+  { key: "completed", label: "Completed" },
+];
+
+const STEP_ORDER = Object.fromEntries(TIMELINE_STEPS.map((s, i) => [s.key, i]));
+
+function loadRazorpayScript() {
+  return new Promise((resolve) => {
+    if (window.Razorpay) return resolve(true);
+    const script = document.createElement("script");
+    script.src = "https://checkout.razorpay.com/v1/checkout.js";
+    script.onload = () => resolve(true);
+    script.onerror = () => resolve(false);
+    document.body.appendChild(script);
+  });
+}
 
 export default function RepairRequestDetails() {
   const { id } = useParams();
+  const navigate = useNavigate();
+  const { showToast, profile } = useApp();
 
   const [request, setRequest] = useState(null);
   const [item, setItem] = useState(null);
   const [estimates, setEstimates] = useState([]);
+  const [job, setJob] = useState(null);
+  const [history, setHistory] = useState([]);
+  const [review, setReview] = useState(null);
+
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [selectingEstimate, setSelectingEstimate] = useState(null);
+  const [actionLoading, setActionLoading] = useState(false);
 
-  useEffect(() => {
-    async function loadRequest() {
-      try {
-        setLoading(true);
-        setError("");
+  const [acceptTarget, setAcceptTarget] = useState(null);
+  const [showCancelModal, setShowCancelModal] = useState(false);
 
-        // Get logged-in user
-        const {
-          data: { user },
-        } = await supabase.auth.getUser();
+  const [payConfig, setPayConfig] = useState(null);
+  const [paying, setPaying] = useState(false);
 
-        if (!user) {
-          throw new Error("You must be logged in.");
-        }
+  const [rating, setRating] = useState(5);
+  const [comment, setComment] = useState("");
+  const [submittingReview, setSubmittingReview] = useState(false);
 
-        // Get this user's repair request
-        const { data: requestData, error: requestError } =
-          await supabase
-            .from("repair_requests")
-            .select("*")
-            .eq("id", id)
-            .eq("owner_id", user.id)
-            .single();
-
-        if (requestError) {
-          throw requestError;
-        }
-
-        setRequest(requestData);
-
-        // Get the item connected to this request
-        const { data: itemData, error: itemError } =
-          await supabase
-            .from("items")
-            .select("*")
-            .eq("id", requestData.item_id)
-            .single();
-
-        if (itemError) {
-          throw itemError;
-        }
-
-        setItem(itemData);
-
-        // Get estimates for this request
-        const { data: estimateData, error: estimateError } =
-          await supabase
-            .from("estimates")
-            .select("*")
-            .eq("request_id", id)
-            .order("created_at", { ascending: true });
-
-        if (estimateError) {
-          throw estimateError;
-        }
-
-        setEstimates(estimateData || []);
-      } catch (err) {
-        console.error("Error loading repair request:", err);
-
-        setError(
-          err.message || "Could not load repair request."
-        );
-      } finally {
-        setLoading(false);
-      }
+  const loadRequest = useCallback(async () => {
+    try {
+      setLoading(true);
+      setError("");
+      const data = await apiRequest(`/api/repair-requests/${id}`);
+      setRequest(data.request);
+      setItem(data.item);
+      setEstimates(data.estimates || []);
+      setJob(data.job || null);
+      setHistory(data.history || []);
+      setReview(data.review || null);
+    } catch (err) {
+      setError(err.message || "Could not load repair request.");
+    } finally {
+      setLoading(false);
     }
-
-    loadRequest();
   }, [id]);
 
-async function chooseRepairer(estimateId) {
-  try {
-    setSelectingEstimate(estimateId);
-    setError("");
-
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
-
-    if (!session) {
-      throw new Error("You must be logged in.");
+  useEffect(() => {
+    let active = true;
+    async function init() {
+      await Promise.resolve();
+      if (active) await loadRequest();
     }
+    init();
+    apiRequest("/api/payments/config", { auth: false })
+      .then((cfg) => { if (active) setPayConfig(cfg); })
+      .catch(() => { if (active) setPayConfig({ configured: false }); });
+    return () => {
+      active = false;
+    };
+  }, [loadRequest]);
 
-    const response = await fetch(
-      "https://repairloop-v1.onrender.com/api/repair-jobs",
-      {
+  async function handleAcceptQuotation() {
+    if (!acceptTarget) return;
+    try {
+      setActionLoading(true);
+      await apiRequest("/api/repair-jobs", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${session.access_token}`,
-        },
-        body: JSON.stringify({
-          requestId: request.id,
-          estimateId,
-        }),
-      }
-    );
-
-    const data = await response.json();
-
-    if (!response.ok) {
-      throw new Error(
-        data.message || "Failed to choose repairer."
-      );
+        body: { requestId: request.id, estimateId: acceptTarget.id },
+      });
+      setAcceptTarget(null);
+      showToast("Quotation accepted! Repairer has been assigned.", "success");
+      await loadRequest();
+    } catch (err) {
+      setError(err.message || "Could not accept quotation.");
+    } finally {
+      setActionLoading(false);
     }
-
-    console.log("Repairer selected:", data);
-
-    // Update the page immediately
-    setRequest((current) => ({
-      ...current,
-      status: "in_progress",
-    }));
-
-    setEstimates((currentEstimates) =>
-      currentEstimates.map((estimate) => ({
-        ...estimate,
-        status:
-          estimate.id === estimateId
-            ? "accepted"
-            : "rejected",
-      }))
-    );
-  } catch (err) {
-    console.error("Error choosing repairer:", err);
-
-    setError(
-      err.message || "Could not choose repairer."
-    );
-  } finally {
-    setSelectingEstimate(null);
   }
-}
 
-  if (loading) {
+  async function handleRejectQuotation(estimateId) {
+    try {
+      setActionLoading(true);
+      await apiRequest(`/api/estimates/${estimateId}/reject`, { method: "PATCH" });
+      showToast("Quotation declined.", "info");
+      await loadRequest();
+    } catch (err) {
+      setError(err.message || "Could not decline quotation.");
+    } finally {
+      setActionLoading(false);
+    }
+  }
+
+  async function handleCancelRequest() {
+    try {
+      setActionLoading(true);
+      await apiRequest(`/api/repair-requests/${request.id}/cancel`, {
+        method: "POST",
+        body: { reason: "Cancelled by customer" },
+      });
+      setShowCancelModal(false);
+      showToast("Repair request cancelled.", "info");
+      await loadRequest();
+    } catch (err) {
+      setError(err.message || "Could not cancel request.");
+    } finally {
+      setActionLoading(false);
+    }
+  }
+
+  async function handleConfirmCompletion() {
+    if (!job) return;
+    try {
+      setActionLoading(true);
+      await apiRequest(`/api/repair-jobs/${job.id}/confirm-completion`, {
+        method: "POST",
+        body: { notes: "Customer confirmed the repair is complete." },
+      });
+      showToast("Repair marked completed! You can now leave a review.", "success");
+      await loadRequest();
+    } catch (err) {
+      setError(err.message || "Could not confirm completion.");
+    } finally {
+      setActionLoading(false);
+    }
+  }
+
+  async function handleOpenChat() {
+    if (!job) return;
+    try {
+      const data = await apiRequest(`/api/conversations/for-job/${job.id}`, { method: "POST" });
+      navigate(`/messages?c=${data.conversation.id}`);
+    } catch (err) {
+      showToast(err.message || "Could not open conversation.", "error");
+    }
+  }
+
+  async function handleTestPayment() {
+    if (!job) return;
+    try {
+      setPaying(true);
+      const idempotencyKey = `rl-pay-${job.id}`;
+      const orderRes = await apiRequest("/api/payments/orders", {
+        method: "POST",
+        body: { jobId: job.id, idempotencyKey },
+      });
+
+      const ok = await loadRazorpayScript();
+      if (!ok) throw new Error("Could not load Razorpay checkout script.");
+
+      const rzp = new window.Razorpay({
+        key: orderRes.keyId,
+        amount: orderRes.order.amount,
+        currency: orderRes.order.currency,
+        name: "RepairLoop (TEST MODE)",
+        description: `Test payment for ${item?.item_name || "repair"}`,
+        order_id: orderRes.order.id,
+        prefill: { name: profile?.name || "", email: profile?.email || "" },
+        theme: { color: "#A85B3C" },
+        handler: async (resp) => {
+          try {
+            await apiRequest("/api/payments/verify", {
+              method: "POST",
+              body: {
+                paymentId: orderRes.payment.id,
+                razorpayOrderId: resp.razorpay_order_id,
+                razorpayPaymentId: resp.razorpay_payment_id,
+                razorpaySignature: resp.razorpay_signature,
+              },
+            });
+            showToast("Test-mode payment verified successfully!", "success");
+          } catch (vErr) {
+            showToast(vErr.message || "Payment verification failed.", "error");
+          }
+        },
+        modal: {
+          ondismiss: () => {
+            apiRequest(`/api/payments/${orderRes.payment.id}/status`, {
+              method: "POST",
+              body: { status: "cancelled" },
+            }).catch(() => {});
+            showToast("Payment checkout cancelled.", "info");
+          },
+        },
+      });
+
+      rzp.on("payment.failed", () => {
+        apiRequest(`/api/payments/${orderRes.payment.id}/status`, {
+          method: "POST",
+          body: { status: "failed" },
+        }).catch(() => {});
+        showToast("Test payment failed.", "error");
+      });
+
+      rzp.open();
+    } catch (err) {
+      showToast(err.message || "Payment could not be started.", "error");
+    } finally {
+      setPaying(false);
+    }
+  }
+
+  async function handleSubmitReview(e) {
+    e.preventDefault();
+    if (!job) return;
+    try {
+      setSubmittingReview(true);
+      const data = await apiRequest("/api/reviews", {
+        method: "POST",
+        body: { jobId: job.id, rating, comment: comment.trim() },
+      });
+      setReview(data.review);
+      showToast("Thank you for reviewing this repair!", "success");
+    } catch (err) {
+      showToast(err.message || "Could not submit review.", "error");
+    } finally {
+      setSubmittingReview(false);
+    }
+  }
+
+  if (loading) return <div className="empty-state"><h3>Loading repair request...</h3></div>;
+  if (!request || !item) {
     return (
-      <div className="section container">
-        <div className="empty-state">
-          <h3>Loading repair request...</h3>
-        </div>
+      <div className="empty-state">
+        <h3>Request not found</h3>
+        <p>{error || "This repair request could not be found."}</p>
+        <Button as={Link} to="/repair-requests" variant="secondary">Back to requests</Button>
       </div>
     );
   }
 
-  if (error || !request || !item) {
-    return (
-      <div className="section container">
-        <div className="empty-state">
-          <h3>Request not found</h3>
-
-          <p>
-            {error || "This repair request could not be found."}
-          </p>
-
-          <Link to="/repair-requests">
-            <Button variant="secondary">
-              Back to requests
-            </Button>
-          </Link>
-        </div>
-      </div>
-    );
-  }
-
-  const submittedDate = new Date(
-    request.created_at
-  ).toLocaleDateString("en-IN", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  });
+  const canCancel = ["draft", "open", "quoted"].includes(request.status);
+  const canAccept = ["open", "quoted"].includes(request.status);
+  const canConfirmComplete = job && ["ready_for_delivery", "in_progress"].includes(job.status);
+  const currentIdx = STEP_ORDER[request.status] ?? (estimates.length > 0 ? 1 : 0);
 
   return (
-    <div
-      className="section container"
-      style={{ maxWidth: 900 }}
-    >
-      {/* Header */}
-      <div className="page-head">
+    <div style={{ maxWidth: 960 }}>
+      <Link to="/repair-requests" className="rl-back-link">← Back to repair requests</Link>
+
+      <div className="page-head" style={{ marginTop: 12 }}>
         <div>
-          <div style={{ marginBottom: 8 }}>
-            <StatusBadge status={request.status} />
+          <StatusBadge status={request.status} />
+          <h1 style={{ marginTop: 10 }}>{item.item_name}</h1>
+          <p>
+            {item.category} · Submitted {formatDate(request.created_at)}
+            {request.approximate_location ? ` · ${request.approximate_location}` : ""}
+          </p>
+        </div>
+        <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+          {job && (
+            <Button variant="secondary" size="sm" onClick={handleOpenChat}>
+              <i className="bi bi-chat-dots" /> Message repairer
+            </Button>
+          )}
+          {canConfirmComplete && (
+            <Button variant="sage" size="sm" onClick={handleConfirmCompletion} disabled={actionLoading}>
+              Confirm completed
+            </Button>
+          )}
+          {canCancel && (
+            <Button variant="ghost" size="sm" onClick={() => setShowCancelModal(true)}>
+              Cancel request
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {error && <div className="rl-alert rl-alert-error">{error}</div>}
+
+      <div className="hero-grid" style={{ gap: 36, marginBottom: 40, gridTemplateColumns: "0.75fr 1.25fr", alignItems: "start" }}>
+        <Photo src={item.image_url} alt={item.item_name} />
+        <div>
+          <h3>Problem description</h3>
+          <p>{item.description || "No description provided."}</p>
+          {request.requirements && (
+            <p style={{ color: "var(--bark-soft)" }}>
+              <strong>Requirements:</strong> {request.requirements}
+            </p>
+          )}
+          <div className="rl-meta-pills">
+            {request.preferred_budget != null && (
+              <span>Budget: {formatCurrency(request.preferred_budget)}</span>
+            )}
+            {request.preferred_date && (
+              <span>Target date: {formatDate(request.preferred_date)}</span>
+            )}
           </div>
 
-          <h1>{item.item_name}</h1>
-
-          <p>
-            {item.category} · Submitted {submittedDate}
-          </p>
-        </div>
-      </div>
-
-      {/* Item details */}
-      <div
-        className="hero-grid"
-        style={{
-          gap: 40,
-          marginBottom: 48,
-          gridTemplateColumns: "0.8fr 1.2fr",
-        }}
-      >
-        <Photo
-          src={item.image_url}
-          alt={item.item_name}
-        />
-
-        <div>
-          <h3>The problem</h3>
-
-          <p>
-            {item.description || "No description provided."}
-          </p>
-        </div>
-      </div>
-
-      {/* Estimates */}
-      <h2>Estimates</h2>
-
-      {estimates.length === 0 ? (
-        <div
-          className="empty-state"
-          style={{ marginBottom: 40 }}
-        >
-          <h3>Waiting on estimates</h3>
-
-          <p>
-            Repairers nearby have been notified and will
-            respond soon.
-          </p>
-        </div>
-      ) : (
-        <div style={{ marginBottom: 48 }}>
-          {estimates.map((estimate) => (
-            <div
-              key={estimate.id}
-              className="estimate-card"
-            >
-              <div>
-                <div className="row-title">
-                  Repairer
+          {job && (
+            <div className="card" style={{ marginTop: 20 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+                <div>
+                  <div className="row-title">Assigned repair job</div>
+                  <div className="row-sub">
+                    Agreed amount: <strong>{formatCurrency(job.agreed_amount || estimates.find((e) => e.status === "accepted")?.amount || 0)}</strong>
+                  </div>
                 </div>
-
-                <div className="row-sub">
-                  Estimate submitted{" "}
-                  {new Date(
-                    estimate.created_at
-                  ).toLocaleDateString("en-IN")}
+                <StatusBadge status={job.status} />
+              </div>
+              {payConfig?.configured ? (
+                <div style={{ marginTop: 14 }}>
+                  <Button variant="primary" size="sm" onClick={handleTestPayment} disabled={paying}>
+                    {paying ? "Opening checkout..." : "Pay now (Razorpay Test Mode)"}
+                  </Button>
                 </div>
-
-                <p
-                  style={{
-                    margin: "8px 0 0",
-                    maxWidth: "50ch",
-                  }}
-                >
-                  {estimate.message ||
-                    "No message provided."}
+              ) : (
+                <p style={{ fontSize: "0.82rem", color: "var(--bark-soft)", margin: "12px 0 0" }}>
+                  Test-mode online checkout awaits Razorpay API keys (<code>RAZORPAY_KEY_ID</code> / <code>RAZORPAY_KEY_SECRET</code>).
                 </p>
-              </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
 
+      <section style={{ marginBottom: 48 }}>
+        <h2>Quotations ({estimates.length})</h2>
+        {estimates.length === 0 ? (
+          <div className="empty-state">
+            <h3>Waiting for quotations</h3>
+            <p>Repairers browsing open requests can submit their price and turnaround estimate here.</p>
+          </div>
+        ) : (
+          <div>
+            {estimates.map((est) => (
               <div
-                style={{
-                  textAlign: "right",
-                  flexShrink: 0,
-                }}
+                key={est.id}
+                className={`estimate-card ${est.status === "accepted" ? "chosen" : ""}`}
+                style={{ flexWrap: "wrap" }}
               >
-                <div className="estimate-price">
-                  ₹
-                  {Number(
-                    estimate.amount
-                  ).toLocaleString("en-IN")}
+                <div style={{ flex: "1 1 320px" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                    <Link
+                      to={`/repairers/${est.repairer_id}`}
+                      className="row-title"
+                      style={{ color: "var(--clay-dark)", textDecoration: "underline" }}
+                    >
+                      {est.repairer?.shop_name || est.repairer?.name || "Repair specialist"}
+                    </Link>
+                    {est.repairer?.rating > 0 && (
+                      <span className="row-sub">★ {Number(est.repairer.rating).toFixed(1)}</span>
+                    )}
+                    <StatusBadge status={est.status} />
+                  </div>
+                  <div className="row-sub" style={{ marginTop: 4 }}>
+                    Submitted {formatDate(est.created_at)}
+                    {est.estimated_days ? ` · Est. ${est.estimated_days} day(s)` : ""}
+                    {est.valid_until ? ` · Valid until ${formatDate(est.valid_until)}` : ""}
+                  </div>
+                  <p style={{ margin: "10px 0 0", maxWidth: "56ch" }}>
+                    {est.message || "No proposal message provided."}
+                  </p>
+                  {(est.parts_cost != null || est.labor_cost != null) && (
+                    <div className="rl-meta-pills" style={{ marginTop: 8 }}>
+                      {est.parts_cost != null && <span>Parts: {formatCurrency(est.parts_cost)}</span>}
+                      {est.labor_cost != null && <span>Labor: {formatCurrency(est.labor_cost)}</span>}
+                    </div>
+                  )}
                 </div>
 
-                <span
-                  className={`badge badge-${estimate.status}`}
-                  style={{ marginTop: 8 }}
-                >
-                  {estimate.status}
-                </span>
-                {estimate.status === "pending" &&
-  request.status === "open" && (
-    <div style={{ marginTop: 16 }}>
-      <Button
-        variant="primary"
-        size="sm"
-        onClick={() =>
-          chooseRepairer(estimate.id)
-        }
-        disabled={selectingEstimate === estimate.id}
-      >
-        {selectingEstimate === estimate.id
-          ? "Choosing..."
-          : "Choose this repairer"}
-      </Button>
-    </div>
-  )}
+                <div style={{ textAlign: "right", flexShrink: 0 }}>
+                  <div className="estimate-price">{formatCurrency(est.amount)}</div>
+                  {canAccept && est.status === "pending" && (
+                    <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 12 }}>
+                      <Button variant="ghost" size="sm" onClick={() => handleRejectQuotation(est.id)} disabled={actionLoading}>
+                        Decline
+                      </Button>
+                      <Button variant="primary" size="sm" onClick={() => setAcceptTarget(est)} disabled={actionLoading}>
+                        Accept quotation
+                      </Button>
+                    </div>
+                  )}
+                </div>
               </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section style={{ marginBottom: 48 }}>
+        <h2>Repair timeline</h2>
+        {request.status === "cancelled" ? (
+          <div className="rl-alert rl-alert-error">This repair request was cancelled.</div>
+        ) : (
+          <div className="timeline">
+            {TIMELINE_STEPS.map((step, idx) => {
+              const state =
+                request.status === "completed" || idx < currentIdx
+                  ? "done"
+                  : idx === currentIdx
+                  ? "current"
+                  : "";
+              const histEntry = history.find((h) => h.new_status === step.key);
+              return (
+                <div key={step.key} className={`timeline-step ${state}`}>
+                  <h4>{step.label}</h4>
+                  {histEntry && (
+                    <div className="ts-date">
+                      {formatDateTime(histEntry.created_at)}
+                      {histEntry.notes ? ` — ${histEntry.notes}` : ""}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {job && job.status === "completed" && (
+        <section className="card">
+          <h2>Your review</h2>
+          {review ? (
+            <div>
+              <div style={{ fontSize: "1.2rem", color: "#B87A1E", marginBottom: 6 }}>
+                {"★".repeat(review.rating)}{"☆".repeat(5 - review.rating)}
+              </div>
+              <p style={{ marginBottom: 4 }}>{review.comment || "No written comment."}</p>
+              <div className="row-sub">Submitted {formatDate(review.created_at)}</div>
             </div>
-          ))}
-        </div>
+          ) : (
+            <form onSubmit={handleSubmitReview}>
+              <p style={{ color: "var(--bark-soft)" }}>
+                How was your repair experience? Your rating updates the repairer's public score.
+              </p>
+              <div className="form-group">
+                <label className="form-label">Rating</label>
+                <div className="rl-star-picker">
+                  {[1, 2, 3, 4, 5].map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      className={`rl-star ${n <= rating ? "active" : ""}`}
+                      onClick={() => setRating(n)}
+                      aria-label={`Rate ${n} stars`}
+                    >
+                      ★
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="form-group">
+                <label className="form-label" htmlFor="review-comment">Comment (optional)</label>
+                <textarea
+                  id="review-comment"
+                  className="form-textarea"
+                  value={comment}
+                  onChange={(e) => setComment(e.target.value)}
+                  placeholder="Share how the repair went..."
+                />
+              </div>
+              <Button type="submit" variant="primary" disabled={submittingReview}>
+                {submittingReview ? "Submitting..." : "Submit review"}
+              </Button>
+            </form>
+          )}
+        </section>
       )}
 
-      {/* Progress */}
-      <h2>Progress</h2>
+      <ConfirmModal
+        open={Boolean(acceptTarget)}
+        title="Accept this quotation?"
+        message={
+          acceptTarget
+            ? `Accepting ${formatCurrency(acceptTarget.amount)} assigns this repairer and automatically declines other pending quotations.`
+            : ""
+        }
+        confirmLabel="Accept & assign"
+        loading={actionLoading}
+        onConfirm={handleAcceptQuotation}
+        onCancel={() => setAcceptTarget(null)}
+      />
 
-      <div className="timeline">
-        {/* Submitted */}
-        <div className="timeline-step done">
-          <h4>Repair request submitted</h4>
-
-          <div className="ts-date">
-            {submittedDate}
-          </div>
-        </div>
-
-        {/* Waiting */}
-        <div
-          className={`timeline-step ${
-            request.status === "open"
-              ? "current"
-              : request.status === "in_progress" ||
-                request.status === "completed"
-              ? "done"
-              : ""
-          }`}
-        >
-          <h4>Waiting for estimates</h4>
-        </div>
-
-        {/* In progress */}
-        <div
-          className={`timeline-step ${
-            request.status === "in_progress"
-              ? "current"
-              : request.status === "completed"
-              ? "done"
-              : ""
-          }`}
-        >
-          <h4>Repair in progress</h4>
-        </div>
-
-        {/* Completed */}
-        <div
-          className={`timeline-step ${
-            request.status === "completed"
-              ? "done"
-              : ""
-          }`}
-        >
-          <h4>Repair completed</h4>
-        </div>
-      </div>
+      <ConfirmModal
+        open={showCancelModal}
+        title="Cancel repair request?"
+        message="This closes the request and declines any pending quotations."
+        confirmLabel="Cancel request"
+        danger
+        loading={actionLoading}
+        onConfirm={handleCancelRequest}
+        onCancel={() => setShowCancelModal(false)}
+      />
     </div>
   );
 }

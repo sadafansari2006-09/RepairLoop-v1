@@ -1,324 +1,199 @@
-import { useEffect, useState } from "react";
-import { useParams, Link } from "react-router-dom";
+import { useCallback, useEffect, useState } from "react";
+import { useParams, Link, useNavigate } from "react-router-dom";
 import StatusBadge from "../components/StatusBadge";
 import Button from "../components/Button";
 import Photo from "../components/Photo";
-import { supabase } from "../lib/supabase";
+import { apiRequest, formatCurrency, formatDate, formatDateTime } from "../lib/api";
+import { useApp } from "../context/useApp";
+
+const ALLOWED_NEXT = {
+  assigned: [
+    { status: "in_progress", label: "Start repair", variant: "secondary" },
+  ],
+  in_progress: [
+    { status: "ready_for_delivery", label: "Mark ready for pickup", variant: "secondary" },
+    { status: "completed", label: "Mark completed", variant: "sage" },
+  ],
+  ready_for_delivery: [
+    { status: "completed", label: "Mark completed", variant: "sage" },
+  ],
+  completed: [],
+  cancelled: [],
+};
 
 export default function JobDetails() {
   const { id } = useParams();
+  const navigate = useNavigate();
+  const { showToast } = useApp();
 
   const [job, setJob] = useState(null);
-  const [request, setRequest] = useState(null);
   const [item, setItem] = useState(null);
   const [estimate, setEstimate] = useState(null);
+  const [customer, setCustomer] = useState(null);
+  const [history, setHistory] = useState([]);
 
+  const [notes, setNotes] = useState("");
   const [loading, setLoading] = useState(true);
   const [updating, setUpdating] = useState(false);
   const [error, setError] = useState("");
 
-  useEffect(() => {
-    async function loadJob() {
-      try {
-        setLoading(true);
-        setError("");
-
-        const {
-          data: { session },
-        } = await supabase.auth.getSession();
-
-        if (!session) {
-          throw new Error("You must be logged in.");
-        }
-
-        const response = await fetch(
-          `https://repairloop-v1.onrender.com/api/repairer/jobs/${id}`,
-          {
-            headers: {
-              Authorization: `Bearer ${session.access_token}`,
-            },
-          }
-        );
-
-        const data = await response.json();
-
-        if (!response.ok) {
-          throw new Error(
-            data.message || "Failed to load job."
-          );
-        }
-
-        setJob(data.job);
-        setRequest(data.request);
-        setItem(data.item);
-        setEstimate(data.estimate);
-      } catch (err) {
-        console.error("Error loading job:", err);
-
-        setError(
-          err.message || "Could not load this job."
-        );
-      } finally {
-        setLoading(false);
-      }
+  const loadJob = useCallback(async () => {
+    try {
+      setLoading(true);
+      setError("");
+      const data = await apiRequest(`/api/repairer/jobs/${id}`);
+      setJob(data.job);
+      setItem(data.item);
+      setEstimate(data.estimate);
+      setCustomer(data.customer);
+      setHistory(data.history || []);
+    } catch (err) {
+      setError(err.message || "Could not load this job.");
+    } finally {
+      setLoading(false);
     }
-
-    loadJob();
   }, [id]);
 
-  async function updateStatus(status, notes) {
+  useEffect(() => {
+    let active = true;
+    async function init() {
+      await Promise.resolve();
+      if (active) await loadJob();
+    }
+    init();
+    return () => {
+      active = false;
+    };
+  }, [loadJob]);
+
+  async function updateStatus(nextStatus) {
     try {
       setUpdating(true);
       setError("");
-
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-
-      if (!session) {
-        throw new Error("You must be logged in.");
-      }
-
-      const response = await fetch(
-        `https://repairloop-v1.onrender.com/api/repairer/jobs/${id}/status`,
-        {
-          method: "PATCH",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${session.access_token}`,
-          },
-          body: JSON.stringify({
-            status,
-            notes,
-          }),
-        }
-      );
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(
-          data.message || "Failed to update job."
-        );
-      }
-
-      setJob(data.job);
-
-      if (request) {
-        setRequest({
-          ...request,
-          status:
-            status === "completed"
-              ? "completed"
-              : "in_progress",
-        });
-      }
+      await apiRequest(`/api/repairer/jobs/${id}/status`, {
+        method: "PATCH",
+        body: {
+          status: nextStatus,
+          notes: notes.trim() || `Status updated to ${nextStatus.replace(/_/g, " ")}.`,
+        },
+      });
+      setNotes("");
+      showToast(`Job moved to ${nextStatus.replace(/_/g, " ")}.`, "success");
+      await loadJob();
     } catch (err) {
-      console.error("Error updating job:", err);
-
-      setError(
-        err.message || "Could not update job status."
-      );
+      setError(err.message || "Could not update job status.");
     } finally {
       setUpdating(false);
     }
   }
 
-  if (loading) {
+  async function handleOpenChat() {
+    try {
+      const data = await apiRequest(`/api/conversations/for-job/${job.id}`, { method: "POST" });
+      navigate(`/repairer/messages?c=${data.conversation.id}`);
+    } catch (err) {
+      showToast(err.message || "Could not open chat.", "error");
+    }
+  }
+
+  if (loading) return <div className="empty-state"><h3>Loading job...</h3></div>;
+  if (!job || !item) {
     return (
       <div className="empty-state">
-        <h3>Loading job...</h3>
+        <h3>Job not found</h3>
+        <p>{error}</p>
+        <Button as={Link} to="/repairer/jobs" variant="secondary">Back to my jobs</Button>
       </div>
     );
   }
 
-  if (error && !job) {
-    return (
-      <div className="section container">
-        <div className="empty-state">
-          <h3>Job not found</h3>
-          <p>{error}</p>
-
-          <Link to="/repairer/jobs">
-            <Button variant="secondary">
-              Back to my jobs
-            </Button>
-          </Link>
-        </div>
-      </div>
-    );
-  }
-
-  if (!job || !item) {
-    return null;
-  }
-
-  const createdDate = new Date(
-    job.created_at
-  ).toLocaleDateString("en-IN", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  });
+  const nextActions = ALLOWED_NEXT[job.status] || [];
 
   return (
-    <div style={{ maxWidth: 900 }}>
-      <div className="page-head">
+    <div style={{ maxWidth: 920 }}>
+      <Link to="/repairer/jobs" className="rl-back-link">← Back to my jobs</Link>
+
+      <div className="page-head" style={{ marginTop: 12 }}>
         <div>
-          <div style={{ marginBottom: 8 }}>
-            <StatusBadge status={job.status} />
-          </div>
-
-          <h1>{item.item_name}</h1>
-
+          <StatusBadge status={job.status} />
+          <h1 style={{ marginTop: 10 }}>{item.item_name}</h1>
           <p>
-            {item.category} · Since {createdDate}
+            {item.category} · Assigned {formatDate(job.created_at)}
+            {customer?.name ? ` · Customer: ${customer.name}` : ""}
           </p>
         </div>
+        <Button variant="secondary" size="sm" onClick={handleOpenChat}>
+          <i className="bi bi-chat-dots" /> Message customer
+        </Button>
       </div>
 
-      {error && (
-        <p
-          style={{
-            color: "#b4533c",
-            marginBottom: 24,
-          }}
-        >
-          {error}
-        </p>
-      )}
+      {error && <div className="rl-alert rl-alert-error">{error}</div>}
 
-      <div
-        className="hero-grid"
-        style={{
-          gap: 40,
-          marginBottom: 40,
-          gridTemplateColumns: "0.8fr 1.2fr",
-        }}
-      >
-        <Photo
-          src={item.image_url}
-          alt={item.item_name}
-        />
-
+      <div className="hero-grid" style={{ gap: 36, marginBottom: 40, gridTemplateColumns: "0.8fr 1.2fr", alignItems: "start" }}>
+        <Photo src={item.image_url} alt={item.item_name} />
         <div>
-          <h3>The problem</h3>
-
-          <p>
-            {item.description ||
-              "No description provided."}
-          </p>
-
+          <h3>Problem description</h3>
+          <p>{item.description || "No description provided."}</p>
           {estimate && (
-            <>
-              <h4 style={{ marginTop: 20 }}>
-                Your estimate
-              </h4>
-
-              <p>
-                ₹
-                {Number(
-                  estimate.amount
-                ).toLocaleString("en-IN")}
+            <div className="card" style={{ marginTop: 16 }}>
+              <div className="row-title">Accepted quotation</div>
+              <div className="estimate-price" style={{ margin: "6px 0" }}>
+                {formatCurrency(estimate.amount)}
+              </div>
+              <p style={{ margin: 0, fontSize: "0.9rem", color: "var(--bark-soft)" }}>
+                {estimate.message || "No notes provided."}
               </p>
-
-              <p>
-                {estimate.message ||
-                  "No note provided."}
-              </p>
-            </>
+            </div>
           )}
         </div>
       </div>
 
-      <h2>Update status</h2>
-
-      <div
-        style={{
-          display: "flex",
-          gap: 12,
-          marginBottom: 40,
-        }}
-      >
-        <Button
-          variant="secondary"
-          disabled={
-            updating ||
-            job.status === "in_progress" ||
-            job.status === "completed"
-          }
-          onClick={() =>
-            updateStatus(
-              "in_progress",
-              "Repair is now in progress."
-            )
-          }
-        >
-          {updating
-            ? "Updating..."
-            : "Start repair"}
-        </Button>
-
-        <Button
-          variant="sage"
-          disabled={
-            updating ||
-            job.status === "completed"
-          }
-          onClick={() =>
-            updateStatus(
-              "completed",
-              "Repair completed — ready for pickup."
-            )
-          }
-        >
-          {job.status === "completed"
-            ? "Completed"
-            : "Mark completed"}
-        </Button>
-      </div>
-
-      <h2>Progress</h2>
-
-      <div className="timeline">
-        <div
-          className={`timeline-step ${
-            job.status === "assigned" ||
-            job.status === "in_progress" ||
-            job.status === "completed"
-              ? "done"
-              : ""
-          }`}
-        >
-          <h4>Job assigned</h4>
-
-          <div className="ts-date">
-            {createdDate}
+      {nextActions.length > 0 && (
+        <section className="card" style={{ marginBottom: 40 }}>
+          <h2>Update repair progress</h2>
+          <div className="form-group">
+            <label className="form-label" htmlFor="status-notes">Progress note for customer (optional)</label>
+            <input
+              id="status-notes"
+              className="form-input"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="e.g. Ordered replacement charging port, testing tomorrow."
+            />
           </div>
-        </div>
+          <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
+            {nextActions.map((act) => (
+              <Button
+                key={act.status}
+                variant={act.variant}
+                disabled={updating}
+                onClick={() => updateStatus(act.status)}
+              >
+                {updating ? "Updating..." : act.label}
+              </Button>
+            ))}
+          </div>
+        </section>
+      )}
 
-        <div
-          className={`timeline-step ${
-            job.status === "in_progress"
-              ? "current"
-              : job.status === "completed"
-              ? "done"
-              : ""
-          }`}
-        >
-          <h4>Repair in progress</h4>
-        </div>
-
-        <div
-          className={`timeline-step ${
-            job.status === "completed"
-              ? "done"
-              : ""
-          }`}
-        >
-          <h4>Repair completed</h4>
-        </div>
-      </div>
+      <section>
+        <h2>Status history</h2>
+        {history.length === 0 ? (
+          <p style={{ color: "var(--bark-soft)" }}>No recorded transitions yet.</p>
+        ) : (
+          <div className="timeline">
+            {history.map((h) => (
+              <div key={h.id} className="timeline-step done">
+                <h4 style={{ textTransform: "capitalize" }}>{h.new_status.replace(/_/g, " ")}</h4>
+                <div className="ts-date">
+                  {formatDateTime(h.created_at)}
+                  {h.notes ? ` — ${h.notes}` : ""}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
     </div>
   );
 }

@@ -2,198 +2,111 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import StatusBadge from "../components/StatusBadge";
 import Photo from "../components/Photo";
-import { supabase } from "../lib/supabase";
+import Button from "../components/Button";
+import { SkeletonRows } from "../components/Skeleton";
+import { apiRequest, formatDate, ITEM_CATEGORIES } from "../lib/api";
 
 export default function RepairRequests() {
   const [requests, setRequests] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [search, setSearch] = useState("");
+  const [debounced, setDebounced] = useState("");
+  const [category, setCategory] = useState("all");
+  const [status, setStatus] = useState("all");
 
   useEffect(() => {
-    async function loadRequests() {
+    const t = window.setTimeout(() => setDebounced(search), 300);
+    return () => window.clearTimeout(t);
+  }, [search]);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function load() {
       try {
         setLoading(true);
         setError("");
+        const params = new URLSearchParams();
+        if (debounced.trim()) params.set("q", debounced.trim());
+        if (category !== "all") params.set("category", category);
+        if (status !== "all") params.set("status", status);
 
-        // Get logged-in user
-        const {
-          data: { user },
-        } = await supabase.auth.getUser();
-
-        if (!user) {
-          setRequests([]);
-          return;
-        }
-
-        // Get this user's repair requests
-        const { data: requestData, error: requestError } =
-          await supabase
-            .from("repair_requests")
-            .select("*")
-            .eq("owner_id", user.id)
-            .order("created_at", { ascending: false });
-
-        if (requestError) {
-          throw requestError;
-        }
-
-        if (!requestData || requestData.length === 0) {
-          setRequests([]);
-          return;
-        }
-
-        // Get the items connected to these requests
-        const itemIds = requestData.map(
-          (request) => request.item_id
-        );
-
-        const { data: itemData, error: itemError } =
-          await supabase
-            .from("items")
-            .select("*")
-            .in("id", itemIds);
-
-        if (itemError) {
-          throw itemError;
-        }
-
-        // Get estimates for these requests
-        const requestIds = requestData.map(
-          (request) => request.id
-        );
-
-        const { data: estimateData, error: estimateError } =
-          await supabase
-            .from("estimates")
-            .select("id, request_id")
-            .in("request_id", requestIds);
-
-        if (estimateError) {
-          throw estimateError;
-        }
-
-        // Combine requests + items + estimate counts
-        const formattedRequests = requestData.map(
-          (request) => {
-            const item = itemData?.find(
-              (item) => item.id === request.item_id
-            );
-
-            const estimateCount =
-              estimateData?.filter(
-                (estimate) =>
-                  estimate.request_id === request.id
-              ).length || 0;
-
-            return {
-              id: request.id,
-              itemName: item?.item_name || "Unknown item",
-              category: item?.category || "Other",
-              description: item?.description || "",
-              image: item?.image_url || undefined,
-              status: request.status,
-              createdAt: new Date(
-                request.created_at
-              ).toLocaleDateString("en-IN"),
-              estimateCount,
-            };
-          }
-        );
-
-        setRequests(formattedRequests);
+        const data = await apiRequest(`/api/repair-requests?${params.toString()}`);
+        if (!cancelled) setRequests(data.requests || []);
       } catch (err) {
-        console.error(
-          "Error loading repair requests:",
-          err
-        );
-
-        setError(
-          err.message ||
-            "Could not load repair requests."
-        );
+        if (!cancelled) setError(err.message || "Could not load repair requests.");
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     }
-
-    loadRequests();
-  }, []);
-
-  if (loading) {
-    return (
-      <div className="empty-state">
-        <h3>Loading repair requests...</h3>
-      </div>
-    );
-  }
-
-  if (error) {
-    return (
-      <div className="empty-state">
-        <h3>Could not load repair requests</h3>
-        <p>{error}</p>
-      </div>
-    );
-  }
+    load();
+    return () => {
+      cancelled = true;
+    };
+  }, [debounced, category, status]);
 
   return (
     <div>
       <div className="page-head">
         <div>
           <h1>Repair requests</h1>
-          <p>
-            Track every estimate and repair in progress.
-          </p>
+          <p>Compare quotations, track repair progress, and review completed jobs.</p>
         </div>
+        <Button as={Link} to="/create-item" variant="primary">New repair request</Button>
       </div>
 
-      {requests.length === 0 ? (
-        <div className="empty-state">
-          <h3>No repair requests yet</h3>
+      <div className="rl-filter-bar">
+        <input
+          className="form-input"
+          type="search"
+          placeholder="Search requests..."
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+        <select className="form-select" value={category} onChange={(e) => setCategory(e.target.value)}>
+          <option value="all">All categories</option>
+          {ITEM_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
+        </select>
+        <select className="form-select" value={status} onChange={(e) => setStatus(e.target.value)}>
+          <option value="all">All statuses</option>
+          <option value="open">Open</option>
+          <option value="quoted">Quoted</option>
+          <option value="assigned">Assigned</option>
+          <option value="in_progress">In progress</option>
+          <option value="ready_for_delivery">Ready for pickup</option>
+          <option value="completed">Completed</option>
+          <option value="cancelled">Cancelled</option>
+        </select>
+      </div>
 
-          <p>
-            Once you report a broken item, its request
-            will show up here.
-          </p>
+      {error && <div className="rl-alert rl-alert-error">{error}</div>}
+
+      {loading ? (
+        <SkeletonRows count={4} />
+      ) : requests.length === 0 ? (
+        <div className="empty-state">
+          <h3>No repair requests found</h3>
+          <p>Once you report a damaged item, its repair request will appear here.</p>
+          <Button as={Link} to="/create-item" variant="primary">Report broken item</Button>
         </div>
       ) : (
         <div className="row-list">
           {requests.map((request) => (
-            <Link
-              key={request.id}
-              to={`/repair-requests/${request.id}`}
-              className="row-card"
-            >
+            <Link key={request.id} to={`/repair-requests/${request.id}`} className="row-card">
               <div className="row-card-main">
-                <Photo
-                  src={request.image}
-                  alt={request.itemName}
-                  className="row-thumb"
-                />
-
+                <Photo src={request.image} alt={request.itemName} className="row-thumb" />
                 <div>
-                  <div className="row-title">
-                    {request.itemName}
-                  </div>
-
+                  <div className="row-title">{request.itemName}</div>
                   <div className="row-sub">
-                    {request.category} · Submitted{" "}
-                    {request.createdAt}
+                    {request.category} · Submitted {formatDate(request.created_at)}
                   </div>
                 </div>
               </div>
-
               <div className="row-side">
                 <span className="row-sub">
-                  {request.estimateCount} estimate
-                  {request.estimateCount === 1
-                    ? ""
-                    : "s"}
+                  {request.estimateCount} quotation{request.estimateCount === 1 ? "" : "s"}
                 </span>
-
-                <StatusBadge
-                  status={request.status}
-                />
+                <StatusBadge status={request.status} />
               </div>
             </Link>
           ))}
