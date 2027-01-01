@@ -342,7 +342,7 @@ BEGIN
   v_trimmed := pg_catalog.btrim(p_ref);
 
   -- Block path traversal and backslashes
-  IF v_trimmed LIKE '%..%' OR v_trimmed LIKE '%\%' THEN
+  IF v_trimmed LIKE '%..%' OR pg_catalog.strpos(v_trimmed, pg_catalog.chr(92)) > 0 THEN
     RETURN FALSE;
   END IF;
 
@@ -1100,6 +1100,50 @@ REVOKE ALL ON TABLE
   public.payments,
   public.reviews
 FROM PUBLIC, anon, authenticated;
+
+-- Explicitly revoke any separately granted column-level privileges on all 14 tables
+-- (PostgreSQL table-level REVOKE ALL does not remove standalone column-level grants).
+DO $$
+DECLARE
+  v_col RECORD;
+BEGIN
+  FOR v_col IN
+    SELECT n.nspname, c.relname, a.attname
+      FROM pg_catalog.pg_class c
+      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
+     WHERE n.nspname = 'public'
+       AND c.relkind = 'r'
+       AND a.attnum > 0
+       AND NOT a.attisdropped
+       AND c.relname IN (
+         'profiles',
+         'repairer_profiles',
+         'items',
+         'item_images',
+         'repair_requests',
+         'estimates',
+         'repair_jobs',
+         'repair_status_history',
+         'conversations',
+         'conversation_participants',
+         'messages',
+         'notifications',
+         'payments',
+         'reviews'
+       )
+  LOOP
+    EXECUTE pg_catalog.format(
+      'REVOKE SELECT (%I), INSERT (%I), UPDATE (%I), REFERENCES (%I) ON TABLE %I.%I FROM PUBLIC, anon, authenticated',
+      v_col.attname,
+      v_col.attname,
+      v_col.attname,
+      v_col.attname,
+      v_col.nspname,
+      v_col.relname
+    );
+  END LOOP;
+END $$;
 
 -- Public read only on non-PII marketplace review columns (no customer_id UUID leaked to anon)
 GRANT SELECT (id, repairer_id, category, rating, comment, created_at) ON public.reviews TO anon;

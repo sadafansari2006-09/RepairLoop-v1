@@ -226,6 +226,48 @@ describe("Migration 001 Static Security Audit", () => {
     assert.ok(shareLocks.length >= 2, `Expected >=2 FOR SHARE locks in validate_estimate_integrity, got ${shareLocks.length}`);
   });
 
+  it("uses strpos/chr(92) for backslash detection while preserving path traversal check", () => {
+    const fn = sql.match(/CREATE OR REPLACE FUNCTION public\.is_owned_storage_ref[\s\S]*?\$\$;/)[0];
+    assert.equal(/LIKE\s+'%\\%'/.test(fn), false, "Must not use LIKE '%\\%' for backslash detection");
+    assert.match(fn, /v_trimmed LIKE '%\.\.%'/);
+    assert.match(fn, /pg_catalog\.strpos\(v_trimmed,\s*pg_catalog\.chr\(92\)\)\s*>\s*0/);
+  });
+
+  it("explicitly revokes column-level privileges on all 14 tables before re-granting", () => {
+    const expectedTables = [
+      "profiles",
+      "repairer_profiles",
+      "items",
+      "item_images",
+      "repair_requests",
+      "estimates",
+      "repair_jobs",
+      "repair_status_history",
+      "conversations",
+      "conversation_participants",
+      "messages",
+      "notifications",
+      "payments",
+      "reviews",
+    ];
+    const section18 = sql.match(/-- 18\. Explicit Table & Column Privileges[\s\S]*?-- 19\./)[0];
+    const revokeIdx = section18.indexOf("REVOKE SELECT (%I), INSERT (%I), UPDATE (%I), REFERENCES (%I) ON TABLE %I.%I FROM PUBLIC, anon, authenticated");
+    const firstGrantIdx = section18.indexOf("GRANT SELECT (id, repairer_id");
+    assert.ok(revokeIdx > 0, "Missing explicit column-level REVOKE block in Section 18");
+    assert.ok(revokeIdx < firstGrantIdx, "Column-level REVOKE must run before least-privilege GRANT statements");
+
+    const doBlock = section18.match(/DO \$\$[\s\S]*?END \$\$;/)[0];
+    for (const tbl of expectedTables) {
+      assert.match(doBlock, new RegExp(`'${tbl}'`), `Table ${tbl} missing from column-level REVOKE loop`);
+    }
+
+    const preflightSql = fs.readFileSync(
+      path.resolve(__dirname, "../../../supabase/migrations/000_preflight_check.sql"),
+      "utf8"
+    );
+    assert.match(preflightSql, /FROM information_schema\.column_privileges/);
+  });
+
   it("eliminates recursive RLS on conversation_participants and circular repair_requests/estimates", () => {
     const convPolicy = sql.match(/CREATE POLICY "conv_participants_select_self_or_peer"[\s\S]*?;/)[0];
     assert.equal(/FROM public\.conversation_participants/.test(convPolicy), false);

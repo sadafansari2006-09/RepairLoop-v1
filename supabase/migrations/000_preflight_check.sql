@@ -90,6 +90,25 @@ WHERE table_schema = 'public'
 GROUP BY table_schema, table_name, grantee
 ORDER BY table_name, grantee;
 
+-- 6b. Existing column-level grants for anon / authenticated / public on all 14 tables
+SELECT
+  table_schema,
+  table_name,
+  column_name,
+  grantee,
+  string_agg(privilege_type, ', ' ORDER BY privilege_type) AS privileges
+FROM information_schema.column_privileges
+WHERE table_schema = 'public'
+  AND grantee IN ('PUBLIC', 'anon', 'authenticated')
+  AND table_name IN (
+    'profiles', 'repairer_profiles', 'items', 'item_images',
+    'repair_requests', 'estimates', 'repair_jobs', 'repair_status_history',
+    'conversations', 'conversation_participants', 'messages',
+    'notifications', 'payments', 'reviews'
+  )
+GROUP BY table_schema, table_name, column_name, grantee
+ORDER BY table_name, column_name, grantee;
+
 -- 7. Existing SECURITY DEFINER functions & search_path configuration
 SELECT
   n.nspname AS schema_name,
