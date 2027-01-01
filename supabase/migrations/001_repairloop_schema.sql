@@ -317,13 +317,82 @@ CREATE INDEX IF NOT EXISTS idx_reviews_repairer ON public.reviews (repairer_id, 
 -- client requests ('anon' / 'authenticated') can NEVER escalate roles, forge
 -- ratings, change ownership, or jump repair statuses.
 
+CREATE OR REPLACE FUNCTION public.is_owned_storage_ref(
+  p_ref TEXT,
+  p_owner_id UUID,
+  p_allow_external_https BOOLEAN DEFAULT TRUE
+)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+IMMUTABLE
+SET search_path = ''
+AS $$
+DECLARE
+  v_trimmed TEXT;
+  v_path TEXT;
+  v_parts TEXT[];
+BEGIN
+  IF p_ref IS NULL OR pg_catalog.btrim(p_ref) = '' THEN
+    RETURN TRUE;
+  END IF;
+  IF p_owner_id IS NULL THEN
+    RETURN FALSE;
+  END IF;
+
+  v_trimmed := pg_catalog.btrim(p_ref);
+
+  -- Block path traversal and backslashes
+  IF v_trimmed LIKE '%..%' OR v_trimmed LIKE '%\%' THEN
+    RETURN FALSE;
+  END IF;
+
+  -- Reject query/fragment tricks on raw storage URLs
+  IF v_trimmed ~* '/storage/v1/object/(public|sign|authenticated)/repair-images/' THEN
+    v_path := pg_catalog.regexp_replace(
+      v_trimmed,
+      '^.*?/storage/v1/object/(public|sign|authenticated)/repair-images/([^?#]+).*$',
+      '\2',
+      'i'
+    );
+  ELSIF v_trimmed ~* '^https?://' THEN
+    -- Reject references to any other Supabase Storage bucket/path
+    IF v_trimmed ~* '/storage/v1/object/' THEN
+      RETURN FALSE;
+    END IF;
+    RETURN p_allow_external_https AND v_trimmed ~* '^https://';
+  ELSE
+    v_path := v_trimmed;
+  END IF;
+
+  IF v_path IS NULL OR v_path = '' OR v_path LIKE '/%' THEN
+    RETURN FALSE;
+  END IF;
+
+  v_parts := pg_catalog.string_to_array(v_path, '/');
+  -- Valid owned paths: "<owner_uuid>/<file>" or "avatars/<owner_uuid>/<file>"
+  IF pg_catalog.array_length(v_parts, 1) = 2 AND v_parts[1] = p_owner_id::text AND v_parts[2] <> '' THEN
+    RETURN TRUE;
+  END IF;
+  IF pg_catalog.array_length(v_parts, 1) = 3
+     AND v_parts[1] = 'avatars'
+     AND v_parts[2] = p_owner_id::text
+     AND v_parts[3] <> '' THEN
+    RETURN TRUE;
+  END IF;
+
+  RETURN FALSE;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.is_owned_storage_ref(TEXT, UUID, BOOLEAN) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.is_owned_storage_ref(TEXT, UUID, BOOLEAN) TO authenticated, service_role;
+
 CREATE OR REPLACE FUNCTION public.protect_profile_columns()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 SET search_path = ''
 AS $$
 DECLARE
-  v_trusted BOOLEAN := pg_catalog.coalesce(pg_catalog.current_setting('app.trusted_trigger', true), '') = 'true';
+  v_trusted BOOLEAN := COALESCE(pg_catalog.current_setting('app.trusted_trigger', true), '') = 'true';
 BEGIN
   IF NOT v_trusted AND auth.role() IN ('anon', 'authenticated') THEN
     IF NEW.id IS DISTINCT FROM OLD.id THEN
@@ -340,6 +409,10 @@ BEGIN
     END IF;
     IF NEW.created_at IS DISTINCT FROM OLD.created_at THEN
       RAISE EXCEPTION 'Cannot modify created_at' USING ERRCODE = '42501';
+    END IF;
+    IF NEW.avatar_url IS DISTINCT FROM OLD.avatar_url
+       AND NOT public.is_owned_storage_ref(NEW.avatar_url, NEW.id, FALSE) THEN
+      RAISE EXCEPTION 'avatar_url must reference your own storage folder' USING ERRCODE = '42501';
     END IF;
   END IF;
   RETURN NEW;
@@ -358,7 +431,7 @@ LANGUAGE plpgsql
 SET search_path = ''
 AS $$
 DECLARE
-  v_trusted BOOLEAN := pg_catalog.coalesce(pg_catalog.current_setting('app.trusted_trigger', true), '') = 'true';
+  v_trusted BOOLEAN := COALESCE(pg_catalog.current_setting('app.trusted_trigger', true), '') = 'true';
 BEGIN
   IF NOT v_trusted AND auth.role() IN ('anon', 'authenticated') THEN
     IF TG_OP = 'INSERT' THEN
@@ -393,11 +466,22 @@ SET search_path = ''
 AS $$
 BEGIN
   IF auth.role() IN ('anon', 'authenticated') THEN
-    IF NEW.id IS DISTINCT FROM OLD.id OR NEW.owner_id IS DISTINCT FROM OLD.owner_id THEN
-      RAISE EXCEPTION 'Cannot modify item ownership' USING ERRCODE = '42501';
-    END IF;
-    IF NEW.status IS DISTINCT FROM OLD.status THEN
-      RAISE EXCEPTION 'Item status is managed by the repair workflow' USING ERRCODE = '42501';
+    IF TG_OP = 'INSERT' THEN
+      IF NEW.image_url IS NOT NULL
+         AND NOT public.is_owned_storage_ref(NEW.image_url, NEW.owner_id, FALSE) THEN
+        RAISE EXCEPTION 'image_url must reference your own storage folder' USING ERRCODE = '42501';
+      END IF;
+    ELSIF TG_OP = 'UPDATE' THEN
+      IF NEW.id IS DISTINCT FROM OLD.id OR NEW.owner_id IS DISTINCT FROM OLD.owner_id THEN
+        RAISE EXCEPTION 'Cannot modify item ownership' USING ERRCODE = '42501';
+      END IF;
+      IF NEW.status IS DISTINCT FROM OLD.status THEN
+        RAISE EXCEPTION 'Item status is managed by the repair workflow' USING ERRCODE = '42501';
+      END IF;
+      IF NEW.image_url IS DISTINCT FROM OLD.image_url
+         AND NOT public.is_owned_storage_ref(NEW.image_url, NEW.owner_id, FALSE) THEN
+        RAISE EXCEPTION 'image_url must reference your own storage folder' USING ERRCODE = '42501';
+      END IF;
     END IF;
   END IF;
   RETURN NEW;
@@ -407,7 +491,7 @@ REVOKE ALL ON FUNCTION public.protect_item_columns() FROM PUBLIC, anon, authenti
 
 DROP TRIGGER IF EXISTS trg_protect_item_columns ON public.items;
 CREATE TRIGGER trg_protect_item_columns
-  BEFORE UPDATE ON public.items
+  BEFORE INSERT OR UPDATE ON public.items
   FOR EACH ROW EXECUTE FUNCTION public.protect_item_columns();
 
 CREATE OR REPLACE FUNCTION public.protect_request_columns()
@@ -450,9 +534,12 @@ DECLARE
   v_req_status TEXT;
 BEGIN
   IF TG_OP = 'INSERT' THEN
+    -- Lock request row FOR SHARE so quotation inserts serialize cleanly with
+    -- accept_estimate() and cancellations (which hold FOR UPDATE).
     SELECT owner_id, status INTO v_req_owner, v_req_status
       FROM public.repair_requests
-     WHERE id = NEW.request_id;
+     WHERE id = NEW.request_id
+     FOR SHARE;
 
     IF NOT FOUND THEN
       RAISE EXCEPTION 'Repair request not found' USING ERRCODE = 'P0002';
@@ -481,6 +568,14 @@ BEGIN
       END IF;
       IF OLD.status <> 'pending' THEN
         RAISE EXCEPTION 'Only pending quotations can be updated' USING ERRCODE = '22023';
+      END IF;
+      -- Lock request row FOR SHARE to prevent updating a quote after assignment
+      SELECT status INTO v_req_status
+        FROM public.repair_requests
+       WHERE id = OLD.request_id
+       FOR SHARE;
+      IF v_req_status NOT IN ('open', 'quoted') THEN
+        RAISE EXCEPTION 'Request is no longer accepting quotation updates' USING ERRCODE = '22023';
       END IF;
       IF NEW.valid_until IS NOT NULL AND NEW.valid_until < CURRENT_DATE THEN
         RAISE EXCEPTION 'Quotation validity date must not be in the past' USING ERRCODE = '22023';
@@ -824,20 +919,29 @@ AS $$
       (storage.foldername(p_object_name))[1] = 'avatars'
       AND (storage.foldername(p_object_name))[2] = auth.uid()::text
     )
-    -- Authorized repairer viewing photos linked to an open/quoted request or their assigned job
+    -- Authorized repairer viewing photos linked to an open/quoted request or their assigned job.
+    -- Defense in depth: require the object folder to match the item owner's UUID so a forged
+    -- item_images row or legacy image_url can NEVER expose another user's private object.
     OR EXISTS (
-      SELECT 1 FROM public.item_images ii
+      SELECT 1
+        FROM public.item_images ii
+        JOIN public.items i ON i.id = ii.item_id
        WHERE ii.storage_path = p_object_name
+         AND i.owner_id IS NOT NULL
+         AND (storage.foldername(p_object_name))[1] = i.owner_id::text
          AND public.can_view_item(ii.item_id)
     )
     -- Backward compatibility for existing legacy items.image_url values
     OR EXISTS (
-      SELECT 1 FROM public.items i
-       WHERE (
-         i.image_url = p_object_name
-         OR i.image_url LIKE '%/storage/v1/object/public/repair-images/' || p_object_name
-       )
-       AND public.can_view_item(i.id)
+      SELECT 1
+        FROM public.items i
+       WHERE i.owner_id IS NOT NULL
+         AND (storage.foldername(p_object_name))[1] = i.owner_id::text
+         AND (
+           i.image_url = p_object_name
+           OR i.image_url LIKE '%/storage/v1/object/public/repair-images/' || p_object_name
+         )
+         AND public.can_view_item(i.id)
     );
 $$;
 REVOKE ALL ON FUNCTION public.can_read_storage_object(TEXT) FROM PUBLIC, anon;
@@ -997,8 +1101,9 @@ REVOKE ALL ON TABLE
   public.reviews
 FROM PUBLIC, anon, authenticated;
 
--- Public read only on non-sensitive marketplace catalog data (reviews)
-GRANT SELECT ON public.reviews TO anon, authenticated;
+-- Public read only on non-PII marketplace review columns (no customer_id UUID leaked to anon)
+GRANT SELECT (id, repairer_id, category, rating, comment, created_at) ON public.reviews TO anon;
+GRANT SELECT ON public.reviews TO authenticated;
 
 -- Authenticated least-privilege grants
 GRANT SELECT ON public.profiles TO authenticated;
@@ -1015,7 +1120,9 @@ GRANT UPDATE (item_name, category, brand, description, damage_description, estim
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.item_images TO authenticated;
 
-GRANT SELECT ON public.repair_requests TO authenticated;
+-- Exclude exact latitude/longitude from direct authenticated SELECT on repair_requests
+-- (owners read their own exact data via the authenticated Express API).
+GRANT SELECT (id, item_id, owner_id, status, requirements, preferred_budget, preferred_date, approximate_location, created_at, updated_at) ON public.repair_requests TO authenticated;
 GRANT INSERT (item_id, owner_id, status, requirements, preferred_budget, preferred_date, approximate_location, latitude, longitude) ON public.repair_requests TO authenticated;
 GRANT UPDATE (requirements, preferred_budget, preferred_date, approximate_location, latitude, longitude, status, updated_at) ON public.repair_requests TO authenticated;
 
@@ -1077,6 +1184,7 @@ DROP POLICY IF EXISTS "profiles_update_self" ON public.profiles;
 
 DROP POLICY IF EXISTS "repairer_profiles_select_all" ON public.repairer_profiles;
 DROP POLICY IF EXISTS "repairer_profiles_select_authenticated" ON public.repairer_profiles;
+DROP POLICY IF EXISTS "repairer_profiles_select_self" ON public.repairer_profiles;
 DROP POLICY IF EXISTS "repairer_profiles_upsert_self" ON public.repairer_profiles;
 DROP POLICY IF EXISTS "repairer_profiles_insert_self" ON public.repairer_profiles;
 DROP POLICY IF EXISTS "repairer_profiles_update_self" ON public.repairer_profiles;
@@ -1133,17 +1241,45 @@ CREATE POLICY "profiles_insert_self" ON public.profiles
     auth.uid() = id
     AND role IN ('owner', 'customer')
     AND COALESCE(rating, 0) = 0
+    AND public.is_owned_storage_ref(avatar_url, auth.uid(), FALSE)
   );
 
 CREATE POLICY "profiles_update_self" ON public.profiles
   FOR UPDATE TO authenticated
   USING (auth.uid() = id)
-  WITH CHECK (auth.uid() = id);
+  WITH CHECK (
+    auth.uid() = id
+    AND public.is_owned_storage_ref(avatar_url, auth.uid(), FALSE)
+  );
 
--- REPAIRER PROFILES: authenticated read; only verified repairers can insert/update safe columns
-CREATE POLICY "repairer_profiles_select_authenticated" ON public.repairer_profiles
+-- REPAIRER PROFILES: direct table access strictly self-only so raw coordinates are private.
+-- Public/marketplace discovery uses Express GET /api/repairers or public_repairer_profiles view (rounded coords).
+CREATE POLICY "repairer_profiles_select_self" ON public.repairer_profiles
   FOR SELECT TO authenticated
-  USING (TRUE);
+  USING (auth.uid() = id);
+
+CREATE OR REPLACE VIEW public.public_repairer_profiles
+WITH (security_barrier = true) AS
+SELECT
+  id,
+  business_name,
+  bio,
+  specializations,
+  service_categories,
+  years_experience,
+  service_location,
+  CASE WHEN latitude IS NOT NULL THEN pg_catalog.round(latitude::numeric, 2)::double precision ELSE NULL END AS approx_latitude,
+  CASE WHEN longitude IS NOT NULL THEN pg_catalog.round(longitude::numeric, 2)::double precision ELSE NULL END AS approx_longitude,
+  service_radius_km,
+  is_available,
+  avg_rating,
+  review_count,
+  completed_jobs_count,
+  updated_at
+FROM public.repairer_profiles;
+
+REVOKE ALL ON public.public_repairer_profiles FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON public.public_repairer_profiles TO authenticated;
 
 CREATE POLICY "repairer_profiles_insert_self" ON public.repairer_profiles
   FOR INSERT TO authenticated
@@ -1167,12 +1303,19 @@ CREATE POLICY "items_select_policy" ON public.items
 
 CREATE POLICY "items_insert_owner" ON public.items
   FOR INSERT TO authenticated
-  WITH CHECK (owner_id = auth.uid() AND status = 'open');
+  WITH CHECK (
+    owner_id = auth.uid()
+    AND status = 'open'
+    AND public.is_owned_storage_ref(image_url, auth.uid(), FALSE)
+  );
 
 CREATE POLICY "items_update_owner" ON public.items
   FOR UPDATE TO authenticated
   USING (owner_id = auth.uid())
-  WITH CHECK (owner_id = auth.uid());
+  WITH CHECK (
+    owner_id = auth.uid()
+    AND public.is_owned_storage_ref(image_url, auth.uid(), FALSE)
+  );
 
 CREATE POLICY "items_delete_owner" ON public.items
   FOR DELETE TO authenticated
@@ -1195,6 +1338,8 @@ CREATE POLICY "item_images_insert_owner" ON public.item_images
   FOR INSERT TO authenticated
   WITH CHECK (
     EXISTS (SELECT 1 FROM public.items i WHERE i.id = item_images.item_id AND i.owner_id = auth.uid())
+    AND public.is_owned_storage_ref(storage_path, auth.uid(), FALSE)
+    AND public.is_owned_storage_ref(public_url, auth.uid(), FALSE)
   );
 
 CREATE POLICY "item_images_update_owner" ON public.item_images
@@ -1204,6 +1349,8 @@ CREATE POLICY "item_images_update_owner" ON public.item_images
   )
   WITH CHECK (
     EXISTS (SELECT 1 FROM public.items i WHERE i.id = item_images.item_id AND i.owner_id = auth.uid())
+    AND public.is_owned_storage_ref(storage_path, auth.uid(), FALSE)
+    AND public.is_owned_storage_ref(public_url, auth.uid(), FALSE)
   );
 
 CREATE POLICY "item_images_delete_owner" ON public.item_images

@@ -73,3 +73,10 @@
 - Verified every legitimate permission from the 11 legacy policies is covered by the hardened replacement policies without dropping tables, deleting data, removing images, or modifying unrelated storage policies.
 - Added static regression test in `server/src/tests/security.test.js` confirming all 11 legacy policy drops execute inside the transaction prior to their replacement `CREATE POLICY` statements.
 - Migration was **not** executed automatically; ready for manual run in Supabase SQL Editor.
+
+### M8.2 — Final PostgreSQL Correctness & Security Patch on Migration 001 (Completed)
+- Replaced invalid `pg_catalog.coalesce(...)` with `COALESCE(...)` in `protect_profile_columns()` and `protect_repairer_stats()`; verified no other special PostgreSQL expressions (`NULLIF`, `GREATEST`, `LEAST`, `EXTRACT`, `CAST`) are schema-qualified.
+- Added `public.is_owned_storage_ref()` and enforced storage ownership on `item_images` (`INSERT`/`UPDATE` policies), `items.image_url` (`INSERT`/`UPDATE` policies + trigger), `profiles.avatar_url` (`INSERT`/`UPDATE` policies + trigger), and `can_read_storage_object()` (`(storage.foldername(p_object_name))[1] = i.owner_id::text`) while preserving existing legitimate legacy image URLs.
+- Restricted `repairer_profiles` direct `SELECT` to `auth.uid() = id` and added `public.public_repairer_profiles` view (`security_barrier = true`) with rounded `approx_latitude`/`approx_longitude`. Removed `latitude`/`longitude` from direct `authenticated` `SELECT` grant on `repair_requests` and `customer_id` from `anon` `SELECT` grant on `reviews`.
+- Added `FOR SHARE` locking on `repair_requests` inside `validate_estimate_integrity()` (`INSERT`/`UPDATE`) to serialize cleanly with `accept_estimate()` / cancellation `FOR UPDATE` locks, and made `POST /api/repair-requests/:id/cancel` update conditionally on cancellable statuses (`409` on conflict).
+- Verified with static/mocked regression tests: **30/30 backend tests passed**, **8/8 frontend tests passed**. Local PostgreSQL (`psql`/Docker) is unavailable here, so live SQL execution remains blocked until applied manually in Supabase SQL Editor.

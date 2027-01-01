@@ -174,6 +174,58 @@ describe("Migration 001 Static Security Audit", () => {
     assert.ok(storageDropIdx > beginIdx && storageDropIdx < storageCreateIdx && storageCreateIdx < commitIdx);
   });
 
+  it("never schema-qualifies special PostgreSQL expressions like COALESCE, NULLIF, GREATEST, LEAST, EXTRACT", () => {
+    const invalidPatterns = [
+      /pg_catalog\.coalesce\s*\(/i,
+      /pg_catalog\.nullif\s*\(/i,
+      /pg_catalog\.greatest\s*\(/i,
+      /pg_catalog\.least\s*\(/i,
+      /pg_catalog\.extract\s*\(/i,
+      /pg_catalog\.cast\s*\(/i,
+    ];
+    for (const pattern of invalidPatterns) {
+      assert.equal(pattern.test(sql), false, `Found invalid schema-qualified expression: ${pattern}`);
+    }
+  });
+
+  it("enforces storage ownership in item_images, items, profiles, and can_read_storage_object", () => {
+    const itemImgInsert = sql.match(/CREATE POLICY "item_images_insert_owner"[\s\S]*?;/)[0];
+    assert.match(itemImgInsert, /public\.is_owned_storage_ref\(storage_path, auth\.uid\(\), FALSE\)/);
+    assert.match(itemImgInsert, /public\.is_owned_storage_ref\(public_url, auth\.uid\(\), FALSE\)/);
+
+    const itemImgUpdate = sql.match(/CREATE POLICY "item_images_update_owner"[\s\S]*?;/)[0];
+    assert.match(itemImgUpdate, /public\.is_owned_storage_ref\(storage_path, auth\.uid\(\), FALSE\)/);
+
+    const itemsInsert = sql.match(/CREATE POLICY "items_insert_owner"[\s\S]*?;/)[0];
+    assert.match(itemsInsert, /public\.is_owned_storage_ref\(image_url, auth\.uid\(\), FALSE\)/);
+
+    const storageFn = sql.match(/CREATE OR REPLACE FUNCTION public\.can_read_storage_object[\s\S]*?\$\$;/)[0];
+    assert.match(storageFn, /\(storage\.foldername\(p_object_name\)\)\[1\] = i\.owner_id::text/);
+  });
+
+  it("protects raw repairer and customer coordinates and anon review customer_id", () => {
+    const rpPolicy = sql.match(/CREATE POLICY "repairer_profiles_select_self"[\s\S]*?;/)[0];
+    assert.match(rpPolicy, /USING \(auth\.uid\(\) = id\)/);
+    assert.equal(/CREATE POLICY "repairer_profiles_select_authenticated"/.test(sql), false);
+    assert.match(sql, /CREATE OR REPLACE VIEW public\.public_repairer_profiles/);
+    assert.match(sql, /approx_latitude/);
+    assert.match(sql, /approx_longitude/);
+
+    // repair_requests SELECT grant must omit latitude & longitude
+    const rrGrant = sql.match(/GRANT SELECT \([^)]+\) ON public\.repair_requests TO authenticated;/)[0];
+    assert.equal(/latitude|longitude/.test(rrGrant), false);
+
+    // anon reviews grant must omit customer_id
+    const revGrant = sql.match(/GRANT SELECT \([^)]+\) ON public\.reviews TO anon;/)[0];
+    assert.equal(/customer_id/.test(revGrant), false);
+  });
+
+  it("locks repair_requests row FOR SHARE during quotation insert and update", () => {
+    const estFn = sql.match(/CREATE OR REPLACE FUNCTION public\.validate_estimate_integrity[\s\S]*?\$\$;/)[0];
+    const shareLocks = estFn.match(/FOR SHARE;/g) || [];
+    assert.ok(shareLocks.length >= 2, `Expected >=2 FOR SHARE locks in validate_estimate_integrity, got ${shareLocks.length}`);
+  });
+
   it("eliminates recursive RLS on conversation_participants and circular repair_requests/estimates", () => {
     const convPolicy = sql.match(/CREATE POLICY "conv_participants_select_self_or_peer"[\s\S]*?;/)[0];
     assert.equal(/FROM public\.conversation_participants/.test(convPolicy), false);

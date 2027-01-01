@@ -455,10 +455,19 @@ function createRequestsRouter({ requireAuth, requireRole }) {
         .from("repair_requests")
         .update({ status: "cancelled" })
         .eq("id", id)
+        .eq("owner_id", req.user.id)
+        .in("status", CANCELLABLE_REQUEST_STATUSES)
         .select()
-        .single();
+        .maybeSingle();
 
       if (error) throw new AppError(500, "Failed to cancel repair request.", "DB_ERROR");
+      if (!updated) {
+        throw new AppError(
+          409,
+          "This repair request can no longer be cancelled (it may have just been assigned).",
+          "CONFLICT"
+        );
+      }
 
       // Close pending estimates & notify repairers
       const { data: pendingEsts } = await req.supabase
