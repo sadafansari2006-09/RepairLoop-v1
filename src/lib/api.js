@@ -105,10 +105,15 @@ export async function uploadImageToStorage(file, folder) {
     throw new Error(`Upload failed: ${error.message}`);
   }
 
-  const { data } = supabase.storage.from("repair-images").getPublicUrl(path);
+  // Private bucket: store canonical storagePath and return a short-lived signed preview URL
+  const { data: signedData } = await supabase.storage
+    .from("repair-images")
+    .createSignedUrl(path, 3600);
+
   return {
     storagePath: path,
-    publicUrl: data.publicUrl,
+    publicUrl: path,
+    previewUrl: signedData?.signedUrl || null,
   };
 }
 

@@ -3,6 +3,7 @@ const { asyncHandler, AppError, isMissingRelationError } = require("../utils/err
 const { validate } = require("../middleware/validate");
 const { sendMessageSchema } = require("../validators/schemas");
 const { createNotification } = require("../services/notificationService");
+const { signImageUrl } = require("../services/storageService");
 
 function createMessagesRouter({ requireAuth }) {
   const router = express.Router();
@@ -76,43 +77,47 @@ function createMessagesRouter({ requireAuth }) {
         ? await req.supabase.from("items").select("id, item_name").in("id", itemIds)
         : { data: [] };
 
-      const list = (convs || [])
-        .map((c) => {
-          const peerLink = (allParticipants || []).find(
-            (p) => p.conversation_id === c.id && p.user_id !== req.user.id
-          );
-          const peer = (peerProfiles || []).find((p) => p.id === peerLink?.user_id) || null;
-          const convMsgs = (allMessages || []).filter((m) => m.conversation_id === c.id);
-          const lastMessage = convMsgs[0] || null;
-          const lastRead = readMap[c.id];
-          const unreadCount = convMsgs.filter(
-            (m) =>
-              m.sender_id !== req.user.id &&
-              (!lastRead || new Date(m.created_at) > new Date(lastRead))
-          ).length;
+      const list = (
+        await Promise.all(
+          (convs || []).map(async (c) => {
+            const peerLink = (allParticipants || []).find(
+              (p) => p.conversation_id === c.id && p.user_id !== req.user.id
+            );
+            const peer = (peerProfiles || []).find((p) => p.id === peerLink?.user_id) || null;
+            const convMsgs = (allMessages || []).filter((m) => m.conversation_id === c.id);
+            const lastMessage = convMsgs[0] || null;
+            const lastRead = readMap[c.id];
+            const unreadCount = convMsgs.filter(
+              (m) =>
+                m.sender_id !== req.user.id &&
+                (!lastRead || new Date(m.created_at) > new Date(lastRead))
+            ).length;
 
-          const reqRow = (requests || []).find((r) => r.id === c.request_id);
-          const item = (items || []).find((i) => i.id === reqRow?.item_id);
+            const reqRow = (requests || []).find((r) => r.id === c.request_id);
+            const item = (items || []).find((i) => i.id === reqRow?.item_id);
 
-          return {
-            id: c.id,
-            jobId: c.job_id,
-            requestId: c.request_id,
-            itemName: item?.item_name || "Repair conversation",
-            peer: peer
-              ? {
-                  id: peer.id,
-                  name: peer.shop_name || peer.name,
-                  avatarUrl: peer.avatar_url,
-                  role: peer.role,
-                }
-              : null,
-            lastMessage,
-            unreadCount,
-            updatedAt: lastMessage?.created_at || c.updated_at || c.created_at,
-          };
-        })
-        .sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
+            return {
+              id: c.id,
+              jobId: c.job_id,
+              requestId: c.request_id,
+              itemName: item?.item_name || "Repair conversation",
+              peer: peer
+                ? {
+                    id: peer.id,
+                    name: peer.shop_name || peer.name,
+                    avatarUrl: peer.avatar_url
+                      ? await signImageUrl(req.supabase, peer.avatar_url)
+                      : null,
+                    role: peer.role,
+                  }
+                : null,
+              lastMessage,
+              unreadCount,
+              updatedAt: lastMessage?.created_at || c.updated_at || c.created_at,
+            };
+          })
+        )
+      ).sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
 
       res.json({ success: true, conversations: list });
     })

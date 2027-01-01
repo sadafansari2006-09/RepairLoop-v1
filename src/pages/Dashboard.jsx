@@ -5,9 +5,8 @@ import StatusBadge from "../components/StatusBadge";
 import Button from "../components/Button";
 import Photo from "../components/Photo";
 import { SkeletonRows } from "../components/Skeleton";
-import { supabase } from "../lib/supabase";
 import { useApp } from "../context/useApp";
-import { formatDate } from "../lib/api";
+import { apiRequest, formatDate } from "../lib/api";
 
 export default function Dashboard() {
   const { user, profile } = useApp();
@@ -26,57 +25,29 @@ export default function Dashboard() {
         setLoading(true);
         setError("");
 
-        const [{ data: itemData, error: itemErr }, { data: requestData, error: reqErr }] =
-          await Promise.all([
-            supabase
-              .from("items")
-              .select("*")
-              .eq("owner_id", user.id)
-              .order("id", { ascending: false }),
-            supabase
-              .from("repair_requests")
-              .select("*")
-              .eq("owner_id", user.id)
-              .order("created_at", { ascending: false }),
-          ]);
+        const [itemsRes, reqsRes] = await Promise.all([
+          apiRequest("/api/items?limit=50"),
+          apiRequest("/api/repair-requests?limit=50"),
+        ]);
 
-        if (itemErr) throw itemErr;
-        if (reqErr) throw reqErr;
         if (cancelled) return;
+        setItems(itemsRes.items || []);
 
-        setItems(itemData || []);
-
-        const reqs = requestData || [];
-        if (reqs.length === 0) {
-          setRequests([]);
-          setPendingQuotes(0);
-          return;
-        }
-
-        const requestIds = reqs.map((r) => r.id);
-        const { data: estData } = await supabase
-          .from("estimates")
-          .select("id, request_id, status")
-          .in("request_id", requestIds);
-
-        const allEsts = estData || [];
-        setPendingQuotes(allEsts.filter((e) => e.status === "pending").length);
-
-        const formatted = reqs.map((req) => {
-          const item = (itemData || []).find((i) => i.id === req.item_id);
-          const estCount = allEsts.filter((e) => e.request_id === req.id).length;
-          return {
+        const reqs = reqsRes.requests || [];
+        setPendingQuotes(
+          reqs.reduce((sum, r) => sum + Number(r.pendingEstimateCount || 0), 0)
+        );
+        setRequests(
+          reqs.map((req) => ({
             id: req.id,
-            itemName: item?.item_name || "Unknown item",
-            category: item?.category || "Other",
-            image: item?.image_url || undefined,
+            itemName: req.itemName || "Unknown item",
+            category: req.category || "Other",
+            image: req.image || undefined,
             status: req.status,
             createdAt: req.created_at,
-            estimateCount: estCount,
-          };
-        });
-
-        setRequests(formatted);
+            estimateCount: req.estimateCount || 0,
+          }))
+        );
       } catch (err) {
         if (!cancelled) setError(err.message || "Could not load dashboard.");
       } finally {

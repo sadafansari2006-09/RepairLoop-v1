@@ -4,6 +4,7 @@ const { validate } = require("../middleware/validate");
 const { createEstimateSchema } = require("../validators/schemas");
 const { createNotification } = require("../services/notificationService");
 const { recordStatusHistory } = require("../services/historyService");
+const { signImageUrl } = require("../services/storageService");
 
 function createEstimatesRouter({ requireAuth, requireRole }) {
   const router = express.Router();
@@ -46,6 +47,17 @@ function createEstimatesRouter({ requireAuth, requireRole }) {
           "This repair request is no longer accepting quotations.",
           "INVALID_STATE"
         );
+      }
+
+      if (validUntil) {
+        const today = new Date().toISOString().slice(0, 10);
+        if (validUntil < today) {
+          throw new AppError(
+            400,
+            "Quotation validity date must be today or in the future.",
+            "INVALID_VALID_UNTIL"
+          );
+        }
       }
 
       // Prevent duplicate pending quotations from the same repairer
@@ -187,17 +199,19 @@ function createEstimatesRouter({ requireAuth, requireRole }) {
         .select("id, item_name, category, image_url")
         .in("id", itemIds);
 
-      const enriched = estimates.map((e) => {
-        const request = (requests || []).find((r) => r.id === e.request_id);
-        const item = (items || []).find((i) => i.id === request?.item_id);
-        return {
-          ...e,
-          requestStatus: request?.status || "unknown",
-          itemName: item?.item_name || "Unknown item",
-          category: item?.category || "Other",
-          image: item?.image_url || null,
-        };
-      });
+      const enriched = await Promise.all(
+        estimates.map(async (e) => {
+          const request = (requests || []).find((r) => r.id === e.request_id);
+          const item = (items || []).find((i) => i.id === request?.item_id);
+          return {
+            ...e,
+            requestStatus: request?.status || "unknown",
+            itemName: item?.item_name || "Unknown item",
+            category: item?.category || "Other",
+            image: item?.image_url ? await signImageUrl(req.supabase, item.image_url) : null,
+          };
+        })
+      );
 
       res.json({ success: true, estimates: enriched });
     })

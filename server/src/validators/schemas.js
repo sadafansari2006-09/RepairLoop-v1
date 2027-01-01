@@ -10,12 +10,26 @@ const optionalUrl = z
   .nullable()
   .optional();
 
+// Accepts either a safe private Storage path ("<uid>/<file>.jpg" / "avatars/<uid>/<file>.png")
+// or an http(s) URL (legacy compatibility); rejects traversal or arbitrary schemes.
+const optionalImageRef = z
+  .string()
+  .trim()
+  .max(500)
+  .refine((v) => {
+    if (v.includes("..") || v.includes("\\")) return false;
+    if (/^https?:\/\//i.test(v)) return true;
+    return /^(avatars\/)?[0-9a-fA-F-]{8,64}\/[0-9a-zA-Z._-]{1,120}$/.test(v);
+  }, "Invalid image path or URL.")
+  .nullable()
+  .optional();
+
 const updateProfileSchema = z.object({
   name: z.string().trim().min(2).max(120).optional(),
   phone: z.string().trim().max(30).nullable().optional(),
   location: z.string().trim().max(160).nullable().optional(),
   bio: z.string().trim().max(1000).nullable().optional(),
-  avatarUrl: optionalUrl,
+  avatarUrl: optionalImageRef,
   latitude: z.number().min(-90).max(90).nullable().optional(),
   longitude: z.number().min(-180).max(180).nullable().optional(),
 });
@@ -46,12 +60,17 @@ const createItemSchema = z.object({
   damageDescription: z.string().trim().max(2000).nullable().optional(),
   estimatedValue: z.coerce.number().min(0).max(10000000).nullable().optional(),
   estimatedWeightKg: z.coerce.number().min(0).max(5000).nullable().optional(),
-  imageUrl: optionalUrl,
+  imageUrl: optionalImageRef,
   images: z
     .array(
       z.object({
-        storagePath: z.string().trim().min(1).max(500),
-        publicUrl: z.string().url().refine((u) => /^https?:\/\//i.test(u)),
+        storagePath: z
+          .string()
+          .trim()
+          .min(1)
+          .max(500)
+          .refine((v) => !v.includes("..") && !v.includes("\\"), "Invalid storage path."),
+        publicUrl: optionalImageRef,
       })
     )
     .max(8)
@@ -64,8 +83,13 @@ const updateItemSchema = createItemSchema.partial().refine(
 );
 
 const addItemImageSchema = z.object({
-  storagePath: z.string().trim().min(1).max(500),
-  publicUrl: z.string().url().refine((u) => /^https?:\/\//i.test(u)),
+  storagePath: z
+    .string()
+    .trim()
+    .min(1)
+    .max(500)
+    .refine((v) => !v.includes("..") && !v.includes("\\"), "Invalid storage path."),
+  publicUrl: optionalImageRef,
 });
 
 const createRepairRequestSchema = z.object({

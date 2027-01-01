@@ -7,6 +7,11 @@ const {
   addItemImageSchema,
 } = require("../validators/schemas");
 const { ACTIVE_JOB_STATUSES, parsePagination } = require("../utils/constants");
+const {
+  extractStoragePath,
+  isOwnedStoragePath,
+  signItemImages,
+} = require("../services/storageService");
 
 function createItemsRouter({ requireAuth }) {
   const router = express.Router();
@@ -59,10 +64,14 @@ function createItemsRouter({ requireAuth }) {
         }
       }
 
-      const enriched = (items || []).map((item) => ({
-        ...item,
-        images: imageMap[item.id] || [],
-      }));
+      const enriched = await Promise.all(
+        (items || []).map((item) =>
+          signItemImages(req.supabase, {
+            ...item,
+            images: imageMap[item.id] || [],
+          })
+        )
+      );
 
       res.json({
         success: true,
@@ -107,12 +116,14 @@ function createItemsRouter({ requireAuth }) {
         .eq("owner_id", req.user.id)
         .order("created_at", { ascending: false });
 
+      const signedItem = await signItemImages(req.supabase, {
+        ...item,
+        images: imgErr ? [] : images || [],
+      });
+
       res.json({
         success: true,
-        item: {
-          ...item,
-          images: imgErr ? [] : images || [],
-        },
+        item: signedItem,
         requests: requests || [],
       });
     })
@@ -136,7 +147,14 @@ function createItemsRouter({ requireAuth }) {
         images,
       } = req.body;
 
-      const primaryImage = imageUrl || images?.[0]?.publicUrl || null;
+      const primaryImageRef = imageUrl || images?.[0]?.storagePath || images?.[0]?.publicUrl || null;
+      if (primaryImageRef && !isOwnedStoragePath(primaryImageRef, req.user.id)) {
+        throw new AppError(403, "You can only attach your own uploaded images.", "FORBIDDEN");
+      }
+      if (images && images.some((img) => !isOwnedStoragePath(img.storagePath, req.user.id))) {
+        throw new AppError(403, "You can only attach your own uploaded images.", "FORBIDDEN");
+      }
+      const primaryImage = primaryImageRef ? extractStoragePath(primaryImageRef) || primaryImageRef : null;
 
       const fullRow = {
         owner_id: req.user.id,
@@ -186,7 +204,7 @@ function createItemsRouter({ requireAuth }) {
         const rows = images.map((img, idx) => ({
           item_id: item.id,
           storage_path: img.storagePath,
-          public_url: img.publicUrl,
+          public_url: img.storagePath,
           sort_order: idx,
         }));
         const { data: imgRows, error: imgErr } = await req.supabase
@@ -196,10 +214,11 @@ function createItemsRouter({ requireAuth }) {
         if (!imgErr && imgRows) savedImages = imgRows;
       }
 
+      const signed = await signItemImages(req.supabase, { ...item, images: savedImages });
       res.status(201).json({
         success: true,
         message: "Repair item saved successfully.",
-        item: { ...item, images: savedImages },
+        item: signed,
       });
     })
   );
@@ -231,7 +250,12 @@ function createItemsRouter({ requireAuth }) {
       if (b.damageDescription !== undefined) update.damage_description = b.damageDescription;
       if (b.estimatedValue !== undefined) update.estimated_value = b.estimatedValue;
       if (b.estimatedWeightKg !== undefined) update.estimated_weight_kg = b.estimatedWeightKg;
-      if (b.imageUrl !== undefined) update.image_url = b.imageUrl;
+      if (b.imageUrl !== undefined) {
+        if (b.imageUrl && !isOwnedStoragePath(b.imageUrl, req.user.id)) {
+          throw new AppError(403, "You can only attach your own uploaded images.", "FORBIDDEN");
+        }
+        update.image_url = b.imageUrl ? extractStoragePath(b.imageUrl) || b.imageUrl : null;
+      }
 
       let { data, error } = await req.supabase
         .from("items")
@@ -290,13 +314,17 @@ function createItemsRouter({ requireAuth }) {
         throw new AppError(400, "Maximum of 8 photos per item.", "LIMIT_EXCEEDED");
       }
 
+      if (!isOwnedStoragePath(req.body.storagePath, req.user.id)) {
+        throw new AppError(403, "You can only attach your own uploaded images.", "FORBIDDEN");
+      }
+
       const { data: img, error } = await req.supabase
         .from("item_images")
         .insert([
           {
             item_id: id,
             storage_path: req.body.storagePath,
-            public_url: req.body.publicUrl,
+            public_url: req.body.storagePath,
             sort_order: count || 0,
           },
         ])
@@ -317,11 +345,12 @@ function createItemsRouter({ requireAuth }) {
       if (!item.image_url) {
         await req.supabase
           .from("items")
-          .update({ image_url: req.body.publicUrl })
+          .update({ image_url: req.body.storagePath })
           .eq("id", id);
       }
 
-      res.status(201).json({ success: true, image: img });
+      const signed = await signItemImages(req.supabase, { image_url: img.storage_path, images: [img] });
+      res.status(201).json({ success: true, image: signed.images[0] });
     })
   );
 
@@ -355,17 +384,17 @@ function createItemsRouter({ requireAuth }) {
       }
 
       // If primary image was removed, promote next image or null
-      if (item.image_url === img.public_url) {
+      if (item.image_url === img.public_url || item.image_url === img.storage_path) {
         const { data: nextImg } = await req.supabase
           .from("item_images")
-          .select("public_url")
+          .select("storage_path")
           .eq("item_id", id)
           .order("sort_order", { ascending: true })
           .limit(1)
           .maybeSingle();
         await req.supabase
           .from("items")
-          .update({ image_url: nextImg?.public_url || null })
+          .update({ image_url: nextImg?.storage_path || null })
           .eq("id", id);
       }
 

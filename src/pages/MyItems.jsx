@@ -4,7 +4,6 @@ import ItemCard from "../components/ItemCard";
 import Button from "../components/Button";
 import { SkeletonGrid } from "../components/Skeleton";
 import { apiRequest, ITEM_CATEGORIES } from "../lib/api";
-import { supabase } from "../lib/supabase";
 import { useApp } from "../context/useApp";
 
 export default function MyItems() {
@@ -37,25 +36,8 @@ export default function MyItems() {
         if (category !== "all") params.set("category", category);
         if (status !== "all") params.set("status", status);
 
-        try {
-          const data = await apiRequest(`/api/items?${params.toString()}`);
-          if (!cancelled) setItems(data.items || []);
-        } catch {
-          // Graceful direct-Supabase fallback if local backend isn't running
-          let q = supabase.from("items").select("*").eq("owner_id", user.id);
-          if (category !== "all") q = q.eq("category", category);
-          if (status !== "all") q = q.eq("status", status);
-          const { data, error: supErr } = await q.order("id", { ascending: false });
-          if (supErr) throw supErr;
-          let rows = data || [];
-          if (debouncedSearch.trim()) {
-            const term = debouncedSearch.trim().toLowerCase();
-            rows = rows.filter((i) =>
-              `${i.item_name} ${i.description}`.toLowerCase().includes(term)
-            );
-          }
-          if (!cancelled) setItems(rows);
-        }
+        const data = await apiRequest(`/api/items?${params.toString()}`);
+        if (!cancelled) setItems(data.items || []);
       } catch (err) {
         if (!cancelled) setError(err.message || "Could not load your items.");
       } finally {

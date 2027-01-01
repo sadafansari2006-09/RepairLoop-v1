@@ -49,22 +49,9 @@ export default function Register() {
       if (signUpError) throw signUpError;
       if (!data.user) throw new Error("Account could not be created.");
 
-      // If Supabase returned an active session, ensure profile row exists immediately
+      // Profile is created server-side by the `on_auth_user_created` database trigger
+      // using raw_user_meta_data so clients cannot escalate roles via direct INSERT.
       if (data.session) {
-        await supabase.from("profiles").upsert(
-          [
-            {
-              id: data.user.id,
-              name: name.trim(),
-              email,
-              role: profileRole,
-              shop_name: role === "repairer" && shopName.trim() ? shopName.trim() : null,
-              member_since: String(new Date().getFullYear()),
-            },
-          ],
-          { onConflict: "id" }
-        );
-
         await refreshProfile();
         showToast("Account created! Welcome to RepairLoop.", "success");
         navigate(role === "repairer" ? "/repairer/dashboard" : "/dashboard", { replace: true });

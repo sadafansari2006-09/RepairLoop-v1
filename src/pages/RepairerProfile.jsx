@@ -88,11 +88,11 @@ export default function RepairerProfile() {
     try {
       setUploading(true);
       const uploaded = await uploadImageToStorage(file, `avatars/${user.id}`);
-      await apiRequest("/api/profiles/me", {
+      const res = await apiRequest("/api/profiles/me", {
         method: "PATCH",
-        body: { avatarUrl: uploaded.publicUrl },
+        body: { avatarUrl: uploaded.storagePath },
       });
-      setAvatarUrl(uploaded.publicUrl);
+      setAvatarUrl(res.profile?.avatar_url || uploaded.previewUrl || null);
       await refreshProfile();
       showToast("Workshop photo updated.", "success");
     } catch (err) {

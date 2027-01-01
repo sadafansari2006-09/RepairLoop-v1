@@ -8,6 +8,7 @@ const {
 const { CANCELLABLE_REQUEST_STATUSES, parsePagination } = require("../utils/constants");
 const { recordStatusHistory } = require("../services/historyService");
 const { createNotification } = require("../services/notificationService");
+const { signImageUrl } = require("../services/storageService");
 
 function createRequestsRouter({ requireAuth, requireRole }) {
   const router = express.Router();
@@ -79,10 +80,16 @@ function createRequestsRouter({ requireAuth, requireRole }) {
 
       const total = list.length;
       const start = (page - 1) * limit;
+      const paged = await Promise.all(
+        list.slice(start, start + limit).map(async (r) => ({
+          ...r,
+          image: r.image ? await signImageUrl(req.supabase, r.image) : null,
+        }))
+      );
 
       res.json({
         success: true,
-        requests: list.slice(start, start + limit),
+        requests: paged,
         pagination: { page, limit, total, totalPages: Math.ceil(total / limit) || 1 },
       });
     })
@@ -174,10 +181,16 @@ function createRequestsRouter({ requireAuth, requireRole }) {
 
       const total = list.length;
       const start = (page - 1) * limit;
+      const paged = await Promise.all(
+        list.slice(start, start + limit).map(async (r) => ({
+          ...r,
+          image: r.image ? await signImageUrl(req.supabase, r.image) : null,
+        }))
+      );
 
       res.json({
         success: true,
-        requests: list.slice(start, start + limit),
+        requests: paged,
         pagination: { page, limit, total, totalPages: Math.ceil(total / limit) || 1 },
       });
     })
@@ -225,6 +238,13 @@ function createRequestsRouter({ requireAuth, requireRole }) {
         .eq("id", request.item_id)
         .maybeSingle();
 
+      const signedItem = item
+        ? {
+            ...item,
+            image_url: item.image_url ? await signImageUrl(req.supabase, item.image_url) : null,
+          }
+        : null;
+
       let estimates;
       if (isOwner) {
         const { data: estRows } = await req.supabase
@@ -269,7 +289,7 @@ function createRequestsRouter({ requireAuth, requireRole }) {
       res.json({
         success: true,
         request,
-        item: item || null,
+        item: signedItem,
         estimates,
         job: job || null,
         history: histErr ? [] : history || [],

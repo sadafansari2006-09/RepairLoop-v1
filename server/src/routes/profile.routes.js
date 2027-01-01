@@ -6,6 +6,16 @@ const {
   updateRepairerProfileSchema,
 } = require("../validators/schemas");
 const { haversineKm, parsePagination } = require("../utils/constants");
+const {
+  extractStoragePath,
+  isOwnedStoragePath,
+  signImageUrl,
+} = require("../services/storageService");
+
+const roundApprox = (v) =>
+  v === null || v === undefined || !Number.isFinite(Number(v))
+    ? null
+    : Math.round(Number(v) * 100) / 100;
 
 function createProfileRouter({ requireAuth, requireRole, getSupabase }) {
   const router = express.Router();
@@ -34,7 +44,15 @@ function createProfileRouter({ requireAuth, requireRole, getSupabase }) {
         if (!rpError) repairerProfile = rp;
       }
 
-      res.json({ success: true, profile, repairerProfile });
+      const signedAvatar = profile.avatar_url
+        ? await signImageUrl(req.supabase, profile.avatar_url)
+        : null;
+
+      res.json({
+        success: true,
+        profile: { ...profile, avatar_url: signedAvatar },
+        repairerProfile,
+      });
     })
   );
 
@@ -49,7 +67,14 @@ function createProfileRouter({ requireAuth, requireRole, getSupabase }) {
       if (req.body.phone !== undefined) payload.phone = req.body.phone;
       if (req.body.location !== undefined) payload.location = req.body.location;
       if (req.body.bio !== undefined) payload.bio = req.body.bio;
-      if (req.body.avatarUrl !== undefined) payload.avatar_url = req.body.avatarUrl;
+      if (req.body.avatarUrl !== undefined) {
+        if (req.body.avatarUrl && !isOwnedStoragePath(req.body.avatarUrl, req.user.id)) {
+          throw new AppError(403, "You can only use your own uploaded avatar image.", "FORBIDDEN");
+        }
+        payload.avatar_url = req.body.avatarUrl
+          ? extractStoragePath(req.body.avatarUrl) || req.body.avatarUrl
+          : null;
+      }
       if (req.body.latitude !== undefined) payload.latitude = req.body.latitude;
       if (req.body.longitude !== undefined) payload.longitude = req.body.longitude;
 
@@ -84,7 +109,11 @@ function createProfileRouter({ requireAuth, requireRole, getSupabase }) {
 
       if (error) throw new AppError(500, "Failed to update profile.", "DB_ERROR");
 
-      res.json({ success: true, profile: data });
+      const signedAvatar = data?.avatar_url
+        ? await signImageUrl(req.supabase, data.avatar_url)
+        : null;
+
+      res.json({ success: true, profile: { ...data, avatar_url: signedAvatar } });
     })
   );
 
@@ -173,8 +202,8 @@ function createProfileRouter({ requireAuth, requireRole, getSupabase }) {
           serviceCategories: ext?.service_categories || [],
           yearsExperience: ext?.years_experience ?? null,
           serviceLocation: ext?.service_location || p.location || "Location not specified",
-          latitude: ext?.latitude ?? null,
-          longitude: ext?.longitude ?? null,
+          latitude: roundApprox(ext?.latitude),
+          longitude: roundApprox(ext?.longitude),
           serviceRadiusKm: ext?.service_radius_km ?? 15,
           isAvailable: ext?.is_available ?? true,
           memberSince: p.member_since,
@@ -223,7 +252,12 @@ function createProfileRouter({ requireAuth, requireRole, getSupabase }) {
 
       const total = list.length;
       const start = (page - 1) * limit;
-      const paginated = list.slice(start, start + limit);
+      const paginated = await Promise.all(
+        list.slice(start, start + limit).map(async (r) => ({
+          ...r,
+          avatarUrl: r.avatarUrl ? await signImageUrl(supabase, r.avatarUrl) : null,
+        }))
+      );
 
       res.json({
         success: true,
@@ -309,12 +343,12 @@ function createProfileRouter({ requireAuth, requireRole, getSupabase }) {
           serviceCategories: ext?.service_categories || [],
           yearsExperience: ext?.years_experience ?? null,
           serviceLocation: ext?.service_location || profile.location || "Location not specified",
-          latitude: ext?.latitude ?? null,
-          longitude: ext?.longitude ?? null,
+          latitude: roundApprox(ext?.latitude),
+          longitude: roundApprox(ext?.longitude),
           serviceRadiusKm: ext?.service_radius_km ?? 15,
           isAvailable: ext?.is_available ?? true,
           memberSince: profile.member_since,
-          avatarUrl: profile.avatar_url,
+          avatarUrl: profile.avatar_url ? await signImageUrl(supabase, profile.avatar_url) : null,
           avgRating,
           reviewCount: formattedReviews.length,
           completedJobs: completedJobs || 0,

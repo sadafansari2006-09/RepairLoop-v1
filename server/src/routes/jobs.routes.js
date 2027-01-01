@@ -11,6 +11,7 @@ const {
 } = require("../utils/constants");
 const { createNotification } = require("../services/notificationService");
 const { recordStatusHistory } = require("../services/historyService");
+const { signImageUrl } = require("../services/storageService");
 
 function createJobsRouter({ requireAuth, requireRole }) {
   const router = express.Router();
@@ -86,8 +87,17 @@ function createJobsRouter({ requireAuth, requireRole }) {
         .maybeSingle();
 
       if (!estimate) throw new AppError(404, "Quotation not found.", "NOT_FOUND");
+      if (estimate.repairer_id === req.user.id) {
+        throw new AppError(403, "You cannot accept your own quotation.", "FORBIDDEN");
+      }
       if (estimate.status !== "pending") {
         throw new AppError(409, "Only pending quotations can be accepted.", "CONFLICT");
+      }
+      if (estimate.valid_until) {
+        const today = new Date().toISOString().slice(0, 10);
+        if (String(estimate.valid_until).slice(0, 10) < today) {
+          throw new AppError(409, "This quotation has expired and cannot be accepted.", "QUOTATION_EXPIRED");
+        }
       }
 
       // Conditionally claim the request first to minimize race window
@@ -192,25 +202,27 @@ function createJobsRouter({ requireAuth, requireRole }) {
           .in("request_id", requestIds),
       ]);
 
-      const formattedJobs = jobs.map((job) => {
-        const request = (requests || []).find((r) => r.id === job.request_id);
-        const item = (items || []).find((i) => i.id === request?.item_id);
-        const est = (estimates || []).find((e) => e.request_id === job.request_id);
+      const formattedJobs = await Promise.all(
+        jobs.map(async (job) => {
+          const request = (requests || []).find((r) => r.id === job.request_id);
+          const item = (items || []).find((i) => i.id === request?.item_id);
+          const est = (estimates || []).find((e) => e.request_id === job.request_id);
 
-        return {
-          id: job.id,
-          requestId: job.request_id,
-          itemName: item?.item_name || "Unknown item",
-          category: item?.category || "Other",
-          description: item?.description || "",
-          image: item?.image_url || null,
-          agreedAmount: Number(job.agreed_amount ?? est?.amount ?? 0),
-          status: job.status,
-          notes: job.notes || null,
-          createdAt: job.created_at,
-          createdDateLabel: new Date(job.created_at).toLocaleDateString("en-IN"),
-        };
-      });
+          return {
+            id: job.id,
+            requestId: job.request_id,
+            itemName: item?.item_name || "Unknown item",
+            category: item?.category || "Other",
+            description: item?.description || "",
+            image: item?.image_url ? await signImageUrl(req.supabase, item.image_url) : null,
+            agreedAmount: Number(job.agreed_amount ?? est?.amount ?? 0),
+            status: job.status,
+            notes: job.notes || null,
+            createdAt: job.created_at,
+            createdDateLabel: new Date(job.created_at).toLocaleDateString("en-IN"),
+          };
+        })
+      );
 
       res.json({ success: true, jobs: formattedJobs });
     })
@@ -262,11 +274,18 @@ function createJobsRouter({ requireAuth, requireRole }) {
         .eq("id", job.owner_id)
         .maybeSingle();
 
+      const signedItem = item
+        ? {
+            ...item,
+            image_url: item.image_url ? await signImageUrl(req.supabase, item.image_url) : null,
+          }
+        : null;
+
       res.json({
         success: true,
         job,
         request: request || null,
-        item: item || null,
+        item: signedItem,
         estimate: estimate || null,
         customer: ownerProfile || null,
         history: histErr ? [] : history || [],

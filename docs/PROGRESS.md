@@ -53,8 +53,17 @@
 - Replaced illustrative testimonial-style quotes in `src/pages/Home.jsx` with honest use-case examples and added a "Join as a repairer" CTA.
 
 ## External Configuration Blockers (Marked BLOCKED until configured by owner)
-1. **BLOCKED — Supabase SQL Migration:** Apply `supabase/migrations/001_repairloop_schema.sql` (and optionally `supabase/seed.sql`) via Supabase Dashboard → SQL Editor to activate the new tables, atomic `accept_estimate` RPC, RLS policies, and Realtime channels.
+1. **BLOCKED — Supabase SQL Migration:** Run `supabase/migrations/000_preflight_check.sql` (read-only) first, review existing policies/triggers/grants, then execute hardened `supabase/migrations/001_repairloop_schema.sql` (transactional `BEGIN...COMMIT`) in Supabase Dashboard → SQL Editor.
 2. **BLOCKED — Razorpay Test-Mode Checkout:** Add `RAZORPAY_KEY_ID` (`rzp_test_*`) and `RAZORPAY_KEY_SECRET` to `server/.env` (and `VITE_RAZORPAY_KEY_ID` to frontend `.env`).
 3. **BLOCKED — Optional AI Repair Assistant:** Add `AI_API_KEY` to `server/.env` to enable `/api/ai/diagnose`.
 4. **BLOCKED — Local Docker Build Verification:** Docker is not installed on this Windows host; Dockerfile is validated via syntax/best practices and wired into GitHub Actions CI.
-5. **BLOCKED — Live E2E Database Verification:** Full multi-account live workflow requires migration `001_repairloop_schema.sql` to be applied to Supabase first.
+5. **BLOCKED — Live PostgreSQL RLS & E2E Security Verification:** Automated suites use mocked Supabase clients (`25/25` backend + `8/8` frontend passing); live RLS/trigger/storage verification requires applying migration `001_repairloop_schema.sql` first.
+
+### M8 — Focused Database Security & Migration Audit (Completed)
+- Performed read-only live metadata & data-integrity check against Supabase (zero PII printed): found 2 legacy `items` with `NULL owner_id` (kept nullable), 0 duplicate pending estimates, 0 duplicate jobs, 0 orphans, 0 self-quotes/self-jobs, and 4 existing objects in `repair-images` (currently `public: true`).
+- Created read-only `supabase/migrations/000_preflight_check.sql` to inspect policies, grants, triggers, `SECURITY DEFINER` functions, constraints, duplicates, storage config, and Realtime publication before applying DDL.
+- Hardened `supabase/migrations/001_repairloop_schema.sql`: transactional `BEGIN...COMMIT`, non-recursive `SECURITY DEFINER` RLS helpers (`search_path = ''`), column-level `REVOKE`/`GRANT` + `BEFORE` triggers preventing role escalation, rating/stats tampering, status jumps, relationship edits, self-quotes, and expired `valid_until` acceptance; strict `accept_estimate` (`service_role` only); private `repair-images` bucket (`public = FALSE`) with authorized read policy preserving existing uploads.
+- Added `server/src/services/storageService.js` for signed URL generation (handling both new paths & legacy public URLs), traversal defense, and upload-path ownership checks across `items`, `requests`, `estimates`, `jobs`, `profiles`, and `messages`.
+- Rounded public repairer coordinates (`~1.1 km`) in `GET /api/repairers` and enforced `valid_until` checks in backend estimate creation & job acceptance fallback.
+- Updated frontend (`api.js`, `CreateItem.jsx`, `Profile.jsx`, `RepairerProfile.jsx`, `Dashboard.jsx`, `MyItems.jsx`, `Register.jsx`) for private signed URLs and trigger-provisioned registration profiles.
+- Added `server/src/tests/security.test.js` — **25/25 backend tests passing**, **8/8 frontend tests passing**, **0 ESLint errors**, **Vite build succeeded (819ms)**.

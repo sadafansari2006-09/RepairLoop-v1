@@ -104,8 +104,11 @@ export default function CreateItem() {
           damageDescription: damageDescription.trim() || null,
           estimatedValue: estimatedValue ? Number(estimatedValue) : null,
           estimatedWeightKg: estimatedWeightKg ? Number(estimatedWeightKg) : null,
-          imageUrl: uploadedImages[0]?.publicUrl || null,
-          images: uploadedImages,
+          imageUrl: uploadedImages[0]?.storagePath || null,
+          images: uploadedImages.map(({ storagePath }) => ({
+            storagePath,
+            publicUrl: storagePath,
+          })),
         },
       });
 
