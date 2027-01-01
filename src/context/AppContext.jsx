@@ -1,158 +1,142 @@
-import { createContext, useContext, useEffect, useState } from "react";
-import { initialItems, initialRequests, repairers, currentUser, currentRepairer } from "../data/mockData";
-
-const AppContext = createContext(null);
-
-function load(key, fallback) {
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : fallback;
-  } catch {
-    return fallback;
-  }
-}
+import { useCallback, useEffect, useState } from "react";
+import { supabase } from "../lib/supabase";
+import { AppContext } from "./useApp";
 
 export function AppProvider({ children }) {
-  const [role, setRole] = useState(() => load("rl_role", null)); // "customer" | "repairer" | null
-  const [items, setItems] = useState(() => load("rl_items", initialItems));
-  const [requests, setRequests] = useState(() => load("rl_requests", initialRequests));
-  const [userAvatar, setUserAvatar] = useState(() => load("rl_user_avatar", null));
-  const [repairerAvatar, setRepairerAvatar] = useState(() => load("rl_repairer_avatar", null));
+  const [session, setSession] = useState(null);
+  const [profile, setProfile] = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [toasts, setToasts] = useState([]);
 
-  useEffect(() => localStorage.setItem("rl_role", JSON.stringify(role)), [role]);
-  useEffect(() => localStorage.setItem("rl_items", JSON.stringify(items)), [items]);
-  useEffect(() => localStorage.setItem("rl_requests", JSON.stringify(requests)), [requests]);
-  useEffect(() => localStorage.setItem("rl_user_avatar", JSON.stringify(userAvatar)), [userAvatar]);
-  useEffect(() => localStorage.setItem("rl_repairer_avatar", JSON.stringify(repairerAvatar)), [repairerAvatar]);
+  const showToast = useCallback((message, type = "info") => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setToasts((prev) => [...prev, { id, message, type }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4200);
+  }, []);
 
-  function login(asRole) {
-    setRole(asRole);
-  }
+  const dismissToast = useCallback((id) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
 
-  function logout() {
-    setRole(null);
-  }
+  const fetchProfile = useCallback(async (userId) => {
+    if (!userId) {
+      setProfile(null);
+      return null;
+    }
+    const { data, error } = await supabase
+      .from("profiles")
+      .select("id, name, email, role, phone, location, shop_name, specialty, avatar_url, rating, member_since")
+      .eq("id", userId)
+      .maybeSingle();
 
-  function addItem(item) {
-    const newItem = {
-      id: `i${Date.now()}`,
-      status: "active",
-      photoClass: "photo-generic",
-      ...item,
+    if (error) {
+      console.error("Failed to fetch profile:", error.message);
+      setProfile(null);
+      return null;
+    }
+    setProfile(data || null);
+    return data || null;
+  }, []);
+
+  useEffect(() => {
+    let mounted = true;
+
+    async function init() {
+      try {
+        const {
+          data: { session: initialSession },
+        } = await supabase.auth.getSession();
+
+        if (!mounted) return;
+        setSession(initialSession);
+        if (initialSession?.user) {
+          await fetchProfile(initialSession.user.id);
+        }
+      } catch (err) {
+        console.error("Auth initialization error:", err);
+      } finally {
+        if (mounted) setAuthLoading(false);
+      }
+    }
+
+    init();
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange(async (_event, nextSession) => {
+      if (!mounted) return;
+      setSession(nextSession);
+      if (nextSession?.user) {
+        await fetchProfile(nextSession.user.id);
+      } else {
+        setProfile(null);
+      }
+      setAuthLoading(false);
+    });
+
+    return () => {
+      mounted = false;
+      subscription.unsubscribe();
     };
-    setItems((prev) => [newItem, ...prev]);
-    return newItem;
-  }
+  }, [fetchProfile]);
 
-  function createRepairRequest({ itemId }) {
-    const item = items.find((i) => i.id === itemId);
-    if (!item) return null;
-    const newRequest = {
-      id: `req${Date.now()}`,
-      itemId: item.id,
-      itemName: item.name,
-      category: item.category,
-      image: item.image,
-      photoClass: item.photoClass,
-      description: item.description,
-      status: "open",
-      createdAt: new Date().toISOString().slice(0, 10),
-      chosenRepairerId: null,
-      estimates: [],
-      timeline: [{ label: "Request submitted", date: "Just now", state: "current" }],
-    };
-    setRequests((prev) => [newRequest, ...prev]);
-    setItems((prev) => prev.map((i) => (i.id === itemId ? { ...i, status: "estimating" } : i)));
-    return newRequest;
-  }
+  const role = profile?.role
+    ? profile.role === "repairer"
+      ? "repairer"
+      : "customer"
+    : session?.user
+    ? "customer"
+    : null;
 
-  function submitEstimate(requestId, estimate) {
-    setRequests((prev) =>
-      prev.map((r) => {
-        if (r.id !== requestId) return r;
-        const nextEstimates = [...r.estimates, { id: `e${Date.now()}`, ...estimate }];
-        const hadNone = r.estimates.length === 0;
-        return {
-          ...r,
-          status: "estimating",
-          estimates: nextEstimates,
-          timeline: hadNone
-            ? [...r.timeline, { label: "Estimates received", date: "Just now", state: "current" }]
-            : r.timeline,
-        };
-      })
-    );
-  }
+  const logout = useCallback(async () => {
+    await supabase.auth.signOut();
+    localStorage.removeItem("rl_role");
+    setSession(null);
+    setProfile(null);
+  }, []);
 
-  function chooseRepairer(requestId, estimateId) {
-    setRequests((prev) =>
-      prev.map((r) => {
-        if (r.id !== requestId) return r;
-        const est = r.estimates.find((e) => e.id === estimateId);
-        return {
-          ...r,
-          status: "in_progress",
-          chosenRepairerId: est?.repairerId ?? null,
-          timeline: [
-            ...r.timeline,
-            { label: `Repairer chosen — ${est?.repairerName ?? ""}`, date: "Just now", state: "done" },
-            { label: "Repair in progress", date: "Just now", state: "current" },
-          ],
-        };
-      })
-    );
-    const req = requests.find((r) => r.id === requestId);
-    if (req) setItems((prev) => prev.map((i) => (i.id === req.itemId ? { ...i, status: "in_progress" } : i)));
-  }
-
-  function updateJobStatus(requestId, nextStatus, label) {
-    setRequests((prev) =>
-      prev.map((r) => {
-        if (r.id !== requestId) return r;
-        return {
-          ...r,
-          status: nextStatus,
-          timeline: [...r.timeline, { label, date: "Just now", state: nextStatus === "completed" ? "done" : "current" }],
-        };
-      })
-    );
-    const req = requests.find((r) => r.id === requestId);
-    if (req) setItems((prev) => prev.map((i) => (i.id === req.itemId ? { ...i, status: nextStatus } : i)));
-  }
-
-  function updateUserAvatar(dataUrl) {
-    setUserAvatar(dataUrl);
-  }
-
-  function updateRepairerAvatar(dataUrl) {
-    setRepairerAvatar(dataUrl);
-  }
+  const refreshProfile = useCallback(async () => {
+    if (session?.user?.id) {
+      return fetchProfile(session.user.id);
+    }
+    return null;
+  }, [session, fetchProfile]);
 
   const value = {
+    session,
+    user: session?.user || null,
+    profile,
     role,
-    login,
+    authLoading,
     logout,
-    user: currentUser,
-    repairer: currentRepairer,
-    repairers,
-    items,
-    requests,
-    userAvatar,
-    repairerAvatar,
-    addItem,
-    createRepairRequest,
-    submitEstimate,
-    chooseRepairer,
-    updateJobStatus,
-    updateUserAvatar,
-    updateRepairerAvatar,
+    refreshProfile,
+    toasts,
+    showToast,
+    dismissToast,
   };
 
-  return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
-}
-
-export function useApp() {
-  const ctx = useContext(AppContext);
-  if (!ctx) throw new Error("useApp must be used within AppProvider");
-  return ctx;
+  return (
+    <AppContext.Provider value={value}>
+      {children}
+      {toasts.length > 0 && (
+        <div className="rl-toast-container" aria-live="polite">
+          {toasts.map((t) => (
+            <div key={t.id} className={`rl-toast rl-toast-${t.type}`} role="status">
+              <span>{t.message}</span>
+              <button
+                type="button"
+                className="rl-toast-close"
+                aria-label="Dismiss notification"
+                onClick={() => dismissToast(t.id)}
+              >
+                ×
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </AppContext.Provider>
+  );
 }

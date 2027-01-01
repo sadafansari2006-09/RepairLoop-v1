@@ -2,119 +2,76 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import StatusBadge from "../components/StatusBadge";
 import Photo from "../components/Photo";
-import { supabase } from "../lib/supabase";
+import { SkeletonRows } from "../components/Skeleton";
+import { apiRequest, formatCurrency, formatDate } from "../lib/api";
 
 export default function MyJobs() {
   const [jobs, setJobs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
 
   useEffect(() => {
     async function loadJobs() {
       try {
         setLoading(true);
-        setError("");
-
-        const {
-          data: { session },
-        } = await supabase.auth.getSession();
-
-        if (!session) {
-          throw new Error("You must be logged in.");
-        }
-
-        const response = await fetch(
-          "https://repairloop-v1.onrender.com/api/repairer/jobs",
-          {
-            headers: {
-              Authorization: `Bearer ${session.access_token}`,
-            },
-          }
-        );
-
-        const data = await response.json();
-
-        if (!response.ok) {
-          throw new Error(
-            data.message || "Failed to load jobs."
-          );
-        }
-
+        const data = await apiRequest("/api/repairer/jobs");
         setJobs(data.jobs || []);
       } catch (err) {
-        console.error("Error loading repairer jobs:", err);
-
-        setError(
-          err.message || "Could not load your jobs."
-        );
+        setError(err.message || "Could not load your jobs.");
       } finally {
         setLoading(false);
       }
     }
-
     loadJobs();
   }, []);
 
-  if (loading) {
-    return (
-      <div className="empty-state">
-        <h3>Loading your jobs...</h3>
-      </div>
-    );
-  }
-
-  if (error) {
-    return (
-      <div className="empty-state">
-        <h3>Could not load jobs</h3>
-        <p>{error}</p>
-      </div>
-    );
-  }
+  const filtered =
+    statusFilter === "all" ? jobs : jobs.filter((j) => j.status === statusFilter);
 
   return (
     <div>
       <div className="page-head">
         <div>
           <h1>My jobs</h1>
-          <p>Repairs owners have chosen you for.</p>
+          <p>Manage assigned repairs and update customers along the way.</p>
         </div>
+        <select
+          className="form-select"
+          style={{ width: "auto", minWidth: 180 }}
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+        >
+          <option value="all">All statuses</option>
+          <option value="assigned">Assigned</option>
+          <option value="in_progress">In progress</option>
+          <option value="ready_for_delivery">Ready for pickup</option>
+          <option value="completed">Completed</option>
+        </select>
       </div>
 
-      {jobs.length === 0 ? (
+      {error && <div className="rl-alert rl-alert-error">{error}</div>}
+
+      {loading ? (
+        <SkeletonRows count={4} />
+      ) : filtered.length === 0 ? (
         <div className="empty-state">
-          <h3>No jobs yet</h3>
-          <p>
-            Once an owner chooses your estimate, the job will
-            appear here.
-          </p>
+          <h3>No jobs found</h3>
+          <p>Once a customer accepts your quotation, the assigned job appears here.</p>
         </div>
       ) : (
         <div className="row-list">
-          {jobs.map((job) => (
-            <Link
-              key={job.id}
-              to={`/repairer/jobs/${job.id}`}
-              className="row-card"
-            >
+          {filtered.map((job) => (
+            <Link key={job.id} to={`/repairer/jobs/${job.id}`} className="row-card">
               <div className="row-card-main">
-                <Photo
-                  src={job.image}
-                  alt={job.itemName}
-                  className="row-thumb"
-                />
-
+                <Photo src={job.image} alt={job.itemName} className="row-thumb" />
                 <div>
-                  <div className="row-title">
-                    {job.itemName}
-                  </div>
-
+                  <div className="row-title">{job.itemName}</div>
                   <div className="row-sub">
-                    {job.category} · Since {job.createdAt}
+                    {job.category} · {formatCurrency(job.agreedAmount)} · Since {formatDate(job.createdAt)}
                   </div>
                 </div>
               </div>
-
               <StatusBadge status={job.status} />
             </Link>
           ))}

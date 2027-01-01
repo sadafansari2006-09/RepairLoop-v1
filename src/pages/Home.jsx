@@ -46,24 +46,24 @@ const steps = [
   },
 ];
 
-// Sample text: replace with real customer reviews when you have them.
+// Illustrative use-case examples (real customer reviews appear on repairer profiles).
 const reviews = [
   {
     quote:
-      "I got three quotes in a day for my old laptop. It cost a fraction of a new one.",
-    name: "Aarav M.",
+      "Compare multiple quotations side by side for laptops, phones, and everyday electronics before choosing.",
+    name: "Example: Electronics",
     item: "Laptop repair",
   },
   {
     quote:
-      "My bicycle was ready in two days and I could see the progress the whole time.",
-    name: "Neha S.",
+      "Get brakes, chains, and gears serviced locally and follow every repair status update online.",
+    name: "Example: Bicycles",
     item: "Bicycle repair",
   },
   {
     quote:
-      "I didn't think my camera could be saved. The repairer explained everything clearly.",
-    name: "Rohan P.",
+      "Restore film cameras, lenses, and household items instead of sending repairable gear to landfill.",
+    name: "Example: Cameras",
     item: "Camera repair",
   },
 ];
@@ -322,11 +322,11 @@ export default function Home() {
 
           <div className="rl-section-head rl-center">
             <span className="rl-eyebrow">
-              What people say
+              How people use RepairLoop
             </span>
 
             <h2 className="rl-h2">
-              Repaired, and happy about it.
+              Keep everyday things in use longer.
             </h2>
           </div>
 
@@ -401,6 +401,8 @@ export default function Home() {
                 >
                   How it works
                 </Link>
+
+                <Link to="/register?role=repairer" className="rl-btn rl-btn-line">Join as a repairer</Link>
 
               </div>
 

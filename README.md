@@ -74,7 +74,7 @@ Repairer Starts Repair
   ↓
 Repair Completed
 
- Architecture
+# Architecture
 
                 RepairLoop
                     |
