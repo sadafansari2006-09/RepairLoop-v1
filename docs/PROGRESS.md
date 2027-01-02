@@ -87,3 +87,12 @@
 - Created incremental transactional migration `supabase/migrations/002_fix_registration_trigger.sql` using `EXTRACT(YEAR FROM CURRENT_DATE)::integer` and safe `'User'` name fallback if email is empty, preserving `SECURITY DEFINER`, `SET search_path = ''`, and `REVOKE ALL ... FROM PUBLIC, anon, authenticated`.
 - Applied the same fix to `supabase/migrations/001_repairloop_schema.sql` for future fresh installations.
 - Added regression test in `server/src/tests/security.test.js` covering both `001` and `002` migrations.
+
+### M10 — Production Env Hardening, CORS & Payment Reliability (Completed — no push/deploy/SQL executed)
+- Removed hardcoded Supabase URL/publishable key fallbacks from `src/lib/supabase.js`, hardcoded prod API URL fallback from `src/lib/api.js`, and the concrete `rzp_test_*` value from `.env.example`.
+- Added shared frontend env validator `src/lib/envValidation.js` wired into `vite.config.js` (production build-time validation) plus runtime guards in `src/lib/supabase.js` and `src/lib/api.js`. Rejects missing values, placeholders (`your-project-ref`, `example.com`, etc.), non-`https://` URLs, `localhost`/loopback hosts, `sb_secret_` keys, and `rzp_live_` keys in production.
+- Hardened backend `server/src/config/env.js` (`parseOrigins` excludes `localhost` defaults & entries when `NODE_ENV=production` while preserving `https://repairloop-frontend.onrender.com`; added `validateBackendEnv` enforced at startup in `server/src/index.js`). Rejected CORS origins now return `403 CORS_FORBIDDEN` instead of `500` (`server/src/app.js`).
+- Strengthened Razorpay test-mode payment duplicate/retry protection in `server/src/routes/payments.routes.js` (strictly requires `rzp_test_*`, handles `cancelled`/`failed` idempotency keys cleanly, reuses active `created`/`pending` orders, handles `23505` races gracefully, uses atomic conditional update `.neq("status", "paid")` in `/api/payments/verify` to prevent duplicate notifications) and `src/pages/RepairRequestDetails.jsx` (per-attempt idempotency key reset on cancel/fail, hides pay button once paid).
+- Created unexecuted SQL migration `supabase/migrations/003_payment_duplicate_protection.sql` (partial unique index on paid `job_id`).
+- Updated `.github/workflows/ci.yml` and `docs/DEPLOYMENT.md` for Render URLs and strict production build checks.
+- Added `src/test/envValidation.test.js` and `server/src/tests/production.test.js`.

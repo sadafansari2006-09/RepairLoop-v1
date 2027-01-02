@@ -1,10 +1,18 @@
 import { supabase } from "./supabase";
+import { validateApiBaseUrl } from "./envValidation";
 
-const RAW_BASE =
+const RAW_BASE = (
   import.meta.env.VITE_API_BASE_URL ||
-  (import.meta.env.DEV
-    ? "http://localhost:5000"
-    : "https://repairloop-v1.onrender.com");
+  (import.meta.env.DEV ? "http://localhost:5000" : "")
+).trim();
+
+const apiBaseError = validateApiBaseUrl(RAW_BASE, {
+  isProduction: import.meta.env.PROD,
+});
+
+if (apiBaseError && import.meta.env.PROD) {
+  throw new Error(`Invalid API configuration: ${apiBaseError}`);
+}
 
 export const API_BASE_URL = RAW_BASE.replace(/\/+$/, "");
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams, Link, useNavigate } from "react-router-dom";
 import StatusBadge from "../components/StatusBadge";
 import Button from "../components/Button";
@@ -50,6 +50,8 @@ export default function RepairRequestDetails() {
 
   const [payConfig, setPayConfig] = useState(null);
   const [paying, setPaying] = useState(false);
+  const [jobPaid, setJobPaid] = useState(false);
+  const paymentAttemptKeyRef = useRef(null);
 
   const [rating, setRating] = useState(5);
   const [comment, setComment] = useState("");
@@ -66,6 +68,18 @@ export default function RepairRequestDetails() {
       setJob(data.job || null);
       setHistory(data.history || []);
       setReview(data.review || null);
+      if (data.job?.id) {
+        apiRequest("/api/payments")
+          .then((payData) => {
+            const paid = (payData.payments || []).some(
+              (p) => p.job_id === data.job.id && p.status === "paid"
+            );
+            setJobPaid(paid);
+          })
+          .catch(() => {});
+      } else {
+        setJobPaid(false);
+      }
     } catch (err) {
       setError(err.message || "Could not load repair request.");
     } finally {
@@ -164,10 +178,13 @@ export default function RepairRequestDetails() {
   }
 
   async function handleTestPayment() {
-    if (!job) return;
+    if (!job || jobPaid) return;
     try {
       setPaying(true);
-      const idempotencyKey = `rl-pay-${job.id}`;
+      if (!paymentAttemptKeyRef.current) {
+        paymentAttemptKeyRef.current = `rl-pay-${job.id}-${crypto.randomUUID()}`;
+      }
+      const idempotencyKey = paymentAttemptKeyRef.current;
       const orderRes = await apiRequest("/api/payments/orders", {
         method: "POST",
         body: { jobId: job.id, idempotencyKey },
@@ -196,6 +213,8 @@ export default function RepairRequestDetails() {
                 razorpaySignature: resp.razorpay_signature,
               },
             });
+            paymentAttemptKeyRef.current = null;
+            setJobPaid(true);
             showToast("Test-mode payment verified successfully!", "success");
           } catch (vErr) {
             showToast(vErr.message || "Payment verification failed.", "error");
@@ -203,6 +222,7 @@ export default function RepairRequestDetails() {
         },
         modal: {
           ondismiss: () => {
+            paymentAttemptKeyRef.current = null;
             apiRequest(`/api/payments/${orderRes.payment.id}/status`, {
               method: "POST",
               body: { status: "cancelled" },
@@ -213,6 +233,7 @@ export default function RepairRequestDetails() {
       });
 
       rzp.on("payment.failed", () => {
+        paymentAttemptKeyRef.current = null;
         apiRequest(`/api/payments/${orderRes.payment.id}/status`, {
           method: "POST",
           body: { status: "failed" },
@@ -222,6 +243,12 @@ export default function RepairRequestDetails() {
 
       rzp.open();
     } catch (err) {
+      if (err.code === "ALREADY_PAID") {
+        paymentAttemptKeyRef.current = null;
+        setJobPaid(true);
+      } else if (err.code === "PAYMENT_ATTEMPT_CLOSED") {
+        paymentAttemptKeyRef.current = null;
+      }
       showToast(err.message || "Payment could not be started.", "error");
     } finally {
       setPaying(false);
@@ -326,7 +353,12 @@ export default function RepairRequestDetails() {
                 </div>
                 <StatusBadge status={job.status} />
               </div>
-              {payConfig?.configured ? (
+              {jobPaid ? (
+                <div style={{ marginTop: 14, display: "flex", alignItems: "center", gap: 8 }}>
+                  <StatusBadge status="paid" />
+                  <span className="row-sub">Test-mode payment completed.</span>
+                </div>
+              ) : payConfig?.configured ? (
                 <div style={{ marginTop: 14 }}>
                   <Button variant="primary" size="sm" onClick={handleTestPayment} disabled={paying}>
                     {paying ? "Opening checkout..." : "Pay now (Razorpay Test Mode)"}

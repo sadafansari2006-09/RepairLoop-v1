@@ -20,6 +20,10 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run build
+        env:
+          VITE_SUPABASE_URL: https://ci-build-verify.supabase.co
+          VITE_SUPABASE_ANON_KEY: ci-only-build-verification-public-key
+          VITE_API_BASE_URL: https://ci-build-verify.onrender.com
 
   backend:
     name: Backend Tests & Docker Build
