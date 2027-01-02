@@ -227,3 +227,7 @@ Production builds fail fast via `vite.config.js` (`src/lib/envValidation.js`) if
 - [`docs/SECURITY.md`](docs/SECURITY.md)
 - [`docs/TESTING.md`](docs/TESTING.md)
 - [`docs/PROGRESS.md`](docs/PROGRESS.md)
+
+---
+
+Built as a full-stack web development project to explore authentication, REST APIs, database integration, file storage, role-based workflows, and deployment.
