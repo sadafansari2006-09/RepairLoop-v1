@@ -6,6 +6,7 @@ const { asyncHandler, AppError, isMissingRelationError } = require("../utils/err
 const { validate } = require("../middleware/validate");
 const { createPaymentOrderSchema, verifyPaymentSchema } = require("../validators/schemas");
 const { createNotification } = require("../services/notificationService");
+const { logger } = require("../utils/logger");
 
 function verifyRazorpaySignature(orderId, paymentId, signature, secret) {
   const expected = crypto
@@ -19,7 +20,7 @@ function verifyRazorpaySignature(orderId, paymentId, signature, secret) {
   return crypto.timingSafeEqual(a, b);
 }
 
-function createPaymentsRouter({ requireAuth }) {
+function createPaymentsRouter({ requireAuth, createRazorpayClient } = {}) {
   const router = express.Router();
 
   const getRazorpayClient = () => {
@@ -30,23 +31,60 @@ function createPaymentsRouter({ requireAuth }) {
         "CONFIG_MISSING"
       );
     }
+    if (createRazorpayClient) {
+      return createRazorpayClient(env.razorpayKeyId, env.razorpayKeySecret);
+    }
     return new Razorpay({
       key_id: env.razorpayKeyId,
       key_secret: env.razorpayKeySecret,
     });
   };
 
+  const assertTestModeKey = () => {
+    if (env.razorpayKeyId.startsWith("rzp_live_")) {
+      throw new AppError(
+        403,
+        "Live Razorpay keys are disabled. Only TEST MODE keys (rzp_test_*) are permitted.",
+        "LIVE_MODE_FORBIDDEN"
+      );
+    }
+    if (!env.razorpayKeyId.startsWith("rzp_test_")) {
+      throw new AppError(
+        403,
+        "Only Razorpay TEST MODE keys (rzp_test_*) are permitted.",
+        "TEST_MODE_REQUIRED"
+      );
+    }
+  };
+
+  const buildOrderResponse = (payment, { idempotent = false, reusedActiveOrder = false } = {}) => ({
+    success: true,
+    payment,
+    order: {
+      id: payment.provider_order_id,
+      amount: payment.amount_paise,
+      currency: payment.currency,
+    },
+    keyId: env.razorpayKeyId,
+    isTest: true,
+    ...(idempotent ? { idempotent: true } : {}),
+    ...(reusedActiveOrder ? { reusedActiveOrder: true } : {}),
+  });
+
   // Expose safe public configuration status (never secrets!)
   router.get("/payments/config", (req, res) => {
     const configured = isRazorpayConfigured();
+    const isTestKey = configured && env.razorpayKeyId.startsWith("rzp_test_");
     res.json({
       success: true,
-      configured,
+      configured: isTestKey,
       mode: "test",
-      keyId: configured ? env.razorpayKeyId : null,
-      message: configured
+      keyId: isTestKey ? env.razorpayKeyId : null,
+      message: isTestKey
         ? "Razorpay TEST MODE enabled."
-        : "Payment gateway awaiting RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET configuration.",
+        : configured
+          ? "Only Razorpay TEST MODE keys (rzp_test_*) are permitted."
+          : "Payment gateway awaiting RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET configuration.",
     });
   });
 
@@ -85,14 +123,8 @@ function createPaymentsRouter({ requireAuth }) {
       const { jobId, idempotencyKey } = req.body;
       const razorpay = getRazorpayClient();
 
-      // Safety guard: refuse live keys in test-only deployment
-      if (env.razorpayKeyId.startsWith("rzp_live_")) {
-        throw new AppError(
-          403,
-          "Live Razorpay keys are disabled. Only TEST MODE keys (rzp_test_*) are permitted.",
-          "LIVE_MODE_FORBIDDEN"
-        );
-      }
+      // Safety guard: refuse live or non-test keys in test-only deployment
+      assertTestModeKey();
 
       // Check idempotency key first
       if (idempotencyKey) {
@@ -104,18 +136,28 @@ function createPaymentsRouter({ requireAuth }) {
           .maybeSingle();
 
         if (existingByKey) {
-          return res.json({
-            success: true,
-            payment: existingByKey,
-            order: {
-              id: existingByKey.provider_order_id,
-              amount: existingByKey.amount_paise,
-              currency: existingByKey.currency,
-            },
-            keyId: env.razorpayKeyId,
-            isTest: true,
-            idempotent: true,
-          });
+          if (existingByKey.status === "paid") {
+            throw new AppError(
+              409,
+              "This repair job has already been paid.",
+              "ALREADY_PAID"
+            );
+          }
+          if (["created", "pending"].includes(existingByKey.status)) {
+            if (!existingByKey.provider_order_id) {
+              throw new AppError(
+                409,
+                "A payment order is currently being created for this job. Please wait a moment and try again.",
+                "ORDER_IN_PROGRESS"
+              );
+            }
+            return res.json(buildOrderResponse(existingByKey, { idempotent: true }));
+          }
+          throw new AppError(
+            409,
+            "This payment attempt is already closed. Please start a new payment attempt.",
+            "PAYMENT_ATTEMPT_CLOSED"
+          );
         }
       }
 
@@ -130,13 +172,13 @@ function createPaymentsRouter({ requireAuth }) {
         throw new AppError(404, "Repair job not found.", "NOT_FOUND");
       }
 
-      // Check if already paid
-      const { data: paidRow, error: paidErr } = await req.supabase
+      // Check if already paid (use limit(1) so legacy duplicates never trigger PGRST116)
+      const { data: paidRows, error: paidErr } = await req.supabase
         .from("payments")
         .select("id")
         .eq("job_id", jobId)
         .eq("status", "paid")
-        .maybeSingle();
+        .limit(1);
 
       if (paidErr && isMissingRelationError(paidErr)) {
         throw new AppError(
@@ -145,7 +187,7 @@ function createPaymentsRouter({ requireAuth }) {
           "MIGRATION_REQUIRED"
         );
       }
-      if (paidRow) {
+      if (Array.isArray(paidRows) && paidRows.length > 0) {
         throw new AppError(409, "This repair job has already been paid.", "ALREADY_PAID");
       }
 
@@ -170,20 +212,37 @@ function createPaymentsRouter({ requireAuth }) {
       }
 
       const amountPaise = Math.round(trustedRupees * 100);
-      const receipt = `rl_test_${job.id.slice(0, 8)}_${Date.now()}`;
 
-      const order = await razorpay.orders.create({
-        amount: amountPaise,
-        currency: "INR",
-        receipt,
-        notes: {
-          mode: "TEST_ONLY",
-          jobId: job.id,
-          requestId: job.request_id,
-        },
-      });
+      // Fast-path check for an existing active ('created'/'pending') order for this job
+      const { data: activeRows } = await req.supabase
+        .from("payments")
+        .select("*")
+        .eq("job_id", job.id)
+        .eq("customer_id", req.user.id)
+        .in("status", ["created", "pending"])
+        .order("created_at", { ascending: false })
+        .limit(1);
 
-      const { data: payment, error: insertErr } = await req.supabase
+      if (Array.isArray(activeRows) && activeRows[0]) {
+        if (!activeRows[0].provider_order_id) {
+          throw new AppError(
+            409,
+            "A payment order is currently being created for this job. Please wait a moment and try again.",
+            "ORDER_IN_PROGRESS"
+          );
+        }
+        return res.json(
+          buildOrderResponse(activeRows[0], {
+            idempotent: true,
+            reusedActiveOrder: true,
+          })
+        );
+      }
+
+      // ATOMIC DATABASE RESERVATION BEFORE CALLING EXTERNAL RAZORPAY API:
+      // Backed by UNIQUE partial index idx_payments_active_per_job on (job_id)
+      // WHERE status IN ('created', 'pending'). Only the winning insert calls Razorpay.
+      const { data: reserved, error: reserveErr } = await req.supabase
         .from("payments")
         .insert([
           {
@@ -194,7 +253,7 @@ function createPaymentsRouter({ requireAuth }) {
             amount_paise: amountPaise,
             currency: "INR",
             provider: "razorpay_test",
-            provider_order_id: order.id,
+            provider_order_id: null,
             idempotency_key: idempotencyKey || null,
             status: "created",
             is_test: true,
@@ -203,17 +262,97 @@ function createPaymentsRouter({ requireAuth }) {
         .select()
         .single();
 
-      if (insertErr) {
+      if (reserveErr) {
+        if (reserveErr.code === "23505") {
+          const { data: nowPaid } = await req.supabase
+            .from("payments")
+            .select("id")
+            .eq("job_id", job.id)
+            .eq("status", "paid")
+            .limit(1);
+          if (Array.isArray(nowPaid) && nowPaid.length > 0) {
+            throw new AppError(
+              409,
+              "This repair job has already been paid.",
+              "ALREADY_PAID"
+            );
+          }
+
+          const { data: winningActive } = await req.supabase
+            .from("payments")
+            .select("*")
+            .eq("job_id", job.id)
+            .eq("customer_id", req.user.id)
+            .in("status", ["created", "pending"])
+            .limit(1);
+          if (Array.isArray(winningActive) && winningActive[0]) {
+            if (!winningActive[0].provider_order_id) {
+              throw new AppError(
+                409,
+                "A payment order is currently being created for this job. Please wait a moment and try again.",
+                "ORDER_IN_PROGRESS"
+              );
+            }
+            return res.json(
+              buildOrderResponse(winningActive[0], {
+                idempotent: true,
+                reusedActiveOrder: true,
+              })
+            );
+          }
+
+          throw new AppError(
+            409,
+            "A conflicting payment order already exists. Please refresh and try again.",
+            "DUPLICATE_ORDER"
+          );
+        }
+
+        throw new AppError(500, "Failed to reserve payment order.", "DB_ERROR");
+      }
+
+      const receipt = `rl_test_${job.id.slice(0, 8)}_${Date.now()}`;
+      let order;
+      try {
+        order = await razorpay.orders.create({
+          amount: amountPaise,
+          currency: "INR",
+          receipt,
+          notes: {
+            mode: "TEST_ONLY",
+            jobId: job.id,
+            requestId: job.request_id,
+            paymentId: reserved.id,
+          },
+        });
+      } catch (err) {
+        // Release the reservation cleanly if Razorpay order creation failed
+        await req.supabase
+          .from("payments")
+          .update({ status: "failed" })
+          .eq("id", reserved.id)
+          .is("provider_order_id", null);
+        throw err;
+      }
+
+      const { data: payment, error: updateErr } = await req.supabase
+        .from("payments")
+        .update({ provider_order_id: order.id })
+        .eq("id", reserved.id)
+        .select()
+        .single();
+
+      if (updateErr) {
+        logger.error("payment_order_persist_failed", {
+          paymentId: reserved.id,
+          jobId: job.id,
+          providerOrderId: order.id,
+          code: updateErr.code,
+        });
         throw new AppError(500, "Failed to persist payment order.", "DB_ERROR");
       }
 
-      res.status(201).json({
-        success: true,
-        payment,
-        order: { id: order.id, amount: order.amount, currency: order.currency },
-        keyId: env.razorpayKeyId,
-        isTest: true,
-      });
+      res.status(201).json(buildOrderResponse(payment));
     })
   );
 
@@ -259,6 +398,7 @@ function createPaymentsRouter({ requireAuth }) {
         throw new AppError(400, "Payment signature verification failed.", "INVALID_SIGNATURE");
       }
 
+      // Conditional atomic transition prevents concurrent duplicate verification/notifications
       const { data: updated, error } = await req.supabase
         .from("payments")
         .update({
@@ -267,10 +407,33 @@ function createPaymentsRouter({ requireAuth }) {
           status: "paid",
         })
         .eq("id", payment.id)
+        .neq("status", "paid")
         .select()
-        .single();
+        .maybeSingle();
 
-      if (error) throw new AppError(500, "Failed to update payment status.", "DB_ERROR");
+      if (error) {
+        if (error.code === "23505") {
+          throw new AppError(
+            409,
+            "This payment has already been recorded.",
+            "DUPLICATE_PAYMENT"
+          );
+        }
+        throw new AppError(500, "Failed to update payment status.", "DB_ERROR");
+      }
+
+      if (!updated) {
+        const { data: latest } = await req.supabase
+          .from("payments")
+          .select("*")
+          .eq("id", payment.id)
+          .eq("customer_id", req.user.id)
+          .maybeSingle();
+        if (latest?.status === "paid") {
+          return res.json({ success: true, payment: latest, idempotent: true });
+        }
+        throw new AppError(409, "Payment state changed concurrently.", "INVALID_STATE");
+      }
 
       await createNotification(req.supabase, {
         userId: payment.repairer_id,

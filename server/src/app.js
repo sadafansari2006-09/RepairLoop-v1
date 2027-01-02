@@ -6,6 +6,7 @@ const { getSupabase: defaultGetSupabase } = require("./config/supabase");
 const { createAuthMiddleware } = require("./middleware/auth");
 const { apiLimiter } = require("./middleware/rateLimit");
 const { notFoundHandler, errorHandler } = require("./middleware/errorHandler");
+const { AppError } = require("./utils/errors");
 const { logger } = require("./utils/logger");
 
 const { createHealthRouter } = require("./routes/health.routes");
@@ -38,7 +39,13 @@ function createApp({ getSupabase = defaultGetSupabase } = {}) {
         if (env.allowedOrigins.includes(normalized)) {
           return callback(null, true);
         }
-        return callback(new Error(`Origin not allowed by CORS: ${origin}`));
+        return callback(
+          new AppError(
+            403,
+            `Origin not allowed by CORS: ${origin}`,
+            "CORS_FORBIDDEN"
+          )
+        );
       },
       credentials: true,
     })
