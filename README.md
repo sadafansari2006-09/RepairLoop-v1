@@ -2,7 +2,7 @@
 
 **Repair More. Replace Less.**
 
-RepairLoop is a full-stack local repair marketplace connecting item owners with skilled repair professionals. It replaces the friction of searching for trustworthy technicians and tracking informal repairs with a transparent, role-based workflow—from damage reporting and quotation comparison to real-time chat, repair tracking, reviews, and sustainability insights.
+RepairLoop is a full-stack local repair marketplace connecting item owners with skilled repair professionals. It replaces the friction of searching for trustworthy technicians and tracking informal repairs with a transparent, role-based workflow from damage reporting and quotation comparison to real-time chat, repair tracking, reviews, and sustainability insights.
 
 ## Live Deployment
 
